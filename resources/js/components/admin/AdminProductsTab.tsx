@@ -371,8 +371,12 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
                       {/* Product details */}
                       <td className="py-4 px-6">
                         <div className="flex items-center gap-3.5 min-w-[260px]">
-                          <div className="relative w-14 h-14 rounded-2xl overflow-hidden border border-cream-300 dark:border-ink-700 bg-cream-50 dark:bg-ink-800 shrink-0 group-hover:scale-105 transition-transform">
-                            <img src={p.image_url} alt={p.name} className="w-full h-full object-cover" />
+                          <div className="relative w-14 h-14 rounded-2xl overflow-hidden border border-cream-300 dark:border-ink-700 bg-cream-50 dark:bg-ink-800 shrink-0 group-hover:scale-105 transition-transform flex items-center justify-center">
+                            {p.image_url && p.image_url.trim() !== '' ? (
+                              <img src={p.image_url} alt={p.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <Package size={20} className="text-ink-400" />
+                            )}
                           </div>
                           <div className="min-w-0 flex-1">
                             <p className="font-bold text-ink-900 dark:text-cream-50 group-hover:text-accent-600 dark:group-hover:text-accent-400 transition-colors line-clamp-1">

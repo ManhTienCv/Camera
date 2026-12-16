@@ -166,10 +166,9 @@ export function MapLocationPicker({
         return;
       }
 
-      // 2. Query Nominatim OpenStreetMap Reverse API
+      // 2. Query Nominatim OpenStreetMap Reverse API (không gửi forbidden header User-Agent trên browser fetch)
       const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1&accept-language=vi`,
-        { headers: { 'User-Agent': 'CameraHub/1.0' } }
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&addressdetails=1&accept-language=vi`
       );
 
       if (res.ok) {
@@ -350,14 +349,13 @@ export function MapLocationPicker({
         lng: lm.lng,
       }));
 
-      // 2. Fetch Nominatim OpenStreetMap Search
+      // 2. Fetch Nominatim OpenStreetMap Search (không gửi forbidden header User-Agent trên browser fetch)
       const res = await fetch(
         `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
           trimmed + ', Vietnam'
         )}&limit=5&accept-language=vi`,
         {
           signal,
-          headers: { 'User-Agent': 'CameraHub/1.0' },
         }
       );
 

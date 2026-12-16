@@ -190,28 +190,12 @@ class FinanceController extends Controller
                 ->groupBy('gateway')->get()->keyBy('gateway');
         }
 
-        if ($request->wantsJson() || $request->is('api/*') || !view()->exists('admin.finance.index')) {
-            return response()->json([
-                'filters' => $filters,
-                'summary' => [
-                    'order_count' => (int) ($summary->order_count ?? 0),
-                    'total_amount' => (float) ($summary->total_amount ?? 0),
-                ],
-                'statusTotals' => $statusTotals,
-                'methodTotals' => $methodTotals,
-                'statuses' => self::STATUSES,
-                'methods' => [
-                    'cod' => 'COD (Thanh toán khi nhận hàng)',
-                    'momo' => 'Ví điện tử MoMo',
-                    'vietqr' => 'Chuyển khoản VietQR',
-                    'unknown' => 'Chưa xác định',
-                ],
-            ]);
-        }
-
-        return view('admin.finance.index', [
+        return response()->json([
             'filters' => $filters,
-            'summary' => $summary,
+            'summary' => [
+                'order_count' => (int) ($summary->order_count ?? 0),
+                'total_amount' => (float) ($summary->total_amount ?? 0),
+            ],
             'statusTotals' => $statusTotals,
             'methodTotals' => $methodTotals,
             'statuses' => self::STATUSES,
@@ -237,22 +221,7 @@ class FinanceController extends Controller
 
         $orders = $query->orderBy($column, $direction)->orderBy('id', $direction)->paginate(15)->withQueryString();
 
-        if ($request->wantsJson() || $request->is('api/*') || !view()->exists('admin.finance.transactions')) {
-            return response()->json([
-                'orders' => $orders,
-                'filters' => $filters,
-                'statuses' => self::STATUSES,
-                'codTransitions' => self::COD_TRANSITIONS,
-                'methods' => [
-                    'cod' => 'COD',
-                    'momo' => 'MoMo',
-                    'vietqr' => 'VietQR',
-                    'unknown' => 'Chưa xác định',
-                ],
-            ]);
-        }
-
-        return view('admin.finance.transactions', [
+        return response()->json([
             'orders' => $orders,
             'filters' => $filters,
             'statuses' => self::STATUSES,
@@ -260,6 +229,7 @@ class FinanceController extends Controller
             'methods' => [
                 'cod' => 'COD',
                 'momo' => 'MoMo',
+                'vietqr' => 'VietQR',
                 'unknown' => 'Chưa xác định',
             ],
         ]);
@@ -349,13 +319,9 @@ class FinanceController extends Controller
         Cache::forget('admin_reports_index_data');
         Cache::forget('admin_reports_charts_data');
 
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json([
-                'success' => true,
-                'message' => 'Đã lưu trạng thái thanh toán đơn COD #'.($order->order_code ?: $order->id).'.',
-            ]);
-        }
-
-        return back()->with('success', 'Đã lưu trạng thái thanh toán đơn COD #'.($order->order_code ?: $order->id).'.');
+        return response()->json([
+            'success' => true,
+            'message' => 'Đã lưu trạng thái thanh toán đơn COD #'.($order->order_code ?: $order->id).'.',
+        ]);
     }
 }

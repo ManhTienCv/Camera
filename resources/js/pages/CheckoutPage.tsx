@@ -386,7 +386,7 @@ export function CheckoutPage({ onNavigate }: Props) {
           Yêu cầu đăng nhập tài khoản
         </h1>
         <p className="text-ink-500 dark:text-cream-400 mb-8 max-w-md mx-auto text-sm leading-relaxed">
-          Vui lòng đăng nhập tài khoản để xác thực danh tính, sử định địa chỉ giao hàng và hoàn tất đặt hàng an toàn.
+          Vui lòng đăng nhập tài khoản để xác thực danh tính, sử dụng địa chỉ giao hàng và hoàn tất đặt hàng an toàn.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-4">
           <button

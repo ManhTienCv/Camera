@@ -112,7 +112,7 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
     return products.filter((p) => {
       if (activeCategory) {
         return (
-          p.category_id === activeCategory.id ||
+          String(p.category_id) === String(activeCategory.id) ||
           (p.category_name && p.category_name.toLowerCase() === activeCategory.name.toLowerCase())
         );
       }
@@ -414,23 +414,30 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
 
               {/* Storefront Pagination Controls */}
               {filtered.length > 0 && (
-                <div className="mt-10 bg-white rounded-2xl border border-cream-200 p-4 px-6 flex flex-wrap items-center justify-between gap-4 shadow-xs">
-                  <div className="flex items-center gap-3 text-xs text-ink-600 font-medium">
+                <div className="mt-10 bg-white dark:bg-ink-900 rounded-2xl border border-cream-200 dark:border-ink-800 p-4 px-6 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-ink-600 dark:text-ink-300 font-medium">
                     <div>
-                      Hiển thị <span className="font-bold text-ink-900">{(currentPage - 1) * itemsPerPage + 1}</span> -{' '}
-                      <span className="font-bold text-ink-900">{Math.min(currentPage * itemsPerPage, filtered.length)}</span> trên{' '}
-                      <span className="font-bold text-ink-900">{filtered.length}</span> sản phẩm
+                      Hiển thị{' '}
+                      <span className="font-bold text-ink-900 dark:text-cream-100">
+                        {(currentPage - 1) * itemsPerPage + 1}
+                      </span>{' '}
+                      -{' '}
+                      <span className="font-bold text-ink-900 dark:text-cream-100">
+                        {Math.min(currentPage * itemsPerPage, filtered.length)}
+                      </span>{' '}
+                      trên{' '}
+                      <span className="font-bold text-ink-900 dark:text-cream-100">{filtered.length}</span> sản phẩm
                     </div>
 
-                    <div className="flex items-center gap-1.5 border-l border-cream-200 pl-3">
-                      <span className="text-[11px] text-ink-400">Hiển thị:</span>
+                    <div className="flex items-center gap-1.5 border-l border-cream-200 dark:border-ink-700 pl-3">
+                      <span className="text-[11px] text-ink-400 dark:text-ink-400">Hiển thị:</span>
                       <select
                         value={itemsPerPage}
                         onChange={(e) => {
                           setItemsPerPage(Number(e.target.value));
                           setCurrentPage(1);
                         }}
-                        className="px-2 py-1 bg-white border border-cream-200 rounded-lg text-xs font-bold text-ink-800 focus:outline-none focus:border-accent-500 cursor-pointer shadow-2xs"
+                        className="px-2 py-1 bg-white dark:bg-ink-800 border border-cream-200 dark:border-ink-700 rounded-lg text-xs font-bold text-ink-800 dark:text-cream-100 focus:outline-none focus:border-accent-500 cursor-pointer shadow-2xs"
                       >
                         <option value={10}>10 sản phẩm / trang</option>
                         <option value={20}>20 sản phẩm / trang</option>

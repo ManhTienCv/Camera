@@ -26,7 +26,8 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
   const [activeImage, setActiveImage] = useState(0);
   const [added, setAdded] = useState(false);
   const [activeTab, setActiveTab] = useState<'desc' | 'specs' | 'reviews'>('desc');
-  const [reviewCount, setReviewCount] = useState(3);
+  const [reviewCount, setReviewCount] = useState<number>(0);
+  const [reviewAverage, setReviewAverage] = useState<number | null>(null);
   const { addToCart } = useCart();
   const { isInWishlist, toggleWishlist } = useWishlist();
   const { isInCompare, addToCompare, removeFromCompare } = useCompare();
@@ -39,21 +40,28 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
     setActiveImage(0);
     setAdded(false);
     setActiveTab('desc');
+    setReviewCount(0);
+    setReviewAverage(null);
 
     try {
       const prod = await api.getProductBySlug(slug);
       setProduct(prod);
 
       if (prod) {
+        setReviewCount(Number(prod.review_count) || 0);
         const [revRes, relRes] = await Promise.all([
           api.getProductReviews(prod.id).catch(() => null),
           api.getRelatedProducts(prod.id, 4).catch(() => null),
         ]);
 
         if (revRes && revRes.stats) {
-          setReviewCount(revRes.stats.count);
+          setReviewCount(Number(revRes.stats.count) || 0);
+          setReviewAverage(
+            revRes.stats.count > 0 ? Number(revRes.stats.average) || prod.rating || 5.0 : prod.rating || 5.0
+          );
         } else {
-          setReviewCount(prod.review_count || 0);
+          setReviewCount(Number(prod.review_count) || 0);
+          setReviewAverage(prod.rating || 5.0);
         }
 
         if (relRes && relRes.length > 0) {
@@ -95,7 +103,10 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
         try {
           const revRes = await api.getProductReviews(product.id);
           if (revRes && revRes.stats) {
-            setReviewCount(revRes.stats.count);
+            setReviewCount(Number(revRes.stats.count) || 0);
+            if (revRes.stats.count > 0) {
+              setReviewAverage(Number(revRes.stats.average) || product.rating || 5.0);
+            }
             return;
           }
         } catch (_) {}
@@ -253,9 +264,11 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
             onClick={() => setActiveTab('reviews')}
             className="flex items-center gap-3 mb-6 hover:opacity-80 transition-opacity cursor-pointer"
           >
-            <StarRating rating={product.rating || 4.8} size={18} />
+            <StarRating rating={reviewAverage ?? product.rating ?? 5.0} size={18} />
             <span className="text-sm font-semibold text-accent-600 underline">
-              {product.rating || 4.8} ({reviewCount} đánh giá thực tế)
+              {reviewCount > 0
+                ? `${reviewAverage ?? product.rating ?? 5.0} (${reviewCount} đánh giá thực tế)`
+                : 'Chưa có đánh giá (0)'}
             </span>
           </button>
 

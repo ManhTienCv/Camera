@@ -37,21 +37,25 @@ class ProductController extends Controller
     }
 
     /**
-     * Gắn subquery đếm tổng số lượng đã bán hợp lệ (sales_count), loại trừ đơn hủy/hoàn/đã hoàn tiền
+     * Gắn subquery đếm tổng số lượng đã bán hợp lệ (sales_count) và đồng bộ số lượt/điểm đánh giá thật từ bảng reviews
      */
     private function applySalesCount($query)
     {
-        return $query->select('products.*')->selectSub(function ($sub) {
-            $sub->from('order_items')
-                ->join('orders', 'order_items.order_id', '=', 'orders.id')
-                ->whereColumn('order_items.product_id', 'products.id')
-                ->whereNotIn('orders.order_status', ['cancelled', 'returned', 'return', 'returning', 'refund_pending'])
-                ->where(function ($pq) {
-                    $pq->whereNull('orders.payment_status')
-                       ->orWhereNotIn('orders.payment_status', ['refunded', 'refund_pending']);
-                })
-                ->selectRaw('COALESCE(SUM(order_items.quantity), 0)');
-        }, 'sales_count');
+        return $query
+            ->select('products.*')
+            ->selectSub(function ($sub) {
+                $sub->from('order_items')
+                    ->join('orders', 'order_items.order_id', '=', 'orders.id')
+                    ->whereColumn('order_items.product_id', 'products.id')
+                    ->whereNotIn('orders.order_status', ['cancelled', 'returned', 'return', 'returning', 'refund_pending'])
+                    ->where(function ($pq) {
+                        $pq->whereNull('orders.payment_status')
+                           ->orWhereNotIn('orders.payment_status', ['refunded', 'refund_pending']);
+                    })
+                    ->selectRaw('COALESCE(SUM(order_items.quantity), 0)');
+            }, 'sales_count')
+            ->withCount(['reviews' => fn ($q) => $q->where('status', 'approved')])
+            ->withAvg(['reviews' => fn ($q) => $q->where('status', 'approved')], 'rating');
     }
 
     public function index(Request $request)
@@ -160,13 +164,13 @@ class ProductController extends Controller
             return response()->json([]);
         }
 
-        $products = Product::where('status', 'active')
+        $products = $this->applySalesCount(Product::where('status', 'active')
             ->where(function ($query) use ($q) {
                 $query->where('name', 'LIKE', "%{$q}%")
                       ->orWhere('description', 'LIKE', "%{$q}%")
                       ->orWhere('brand', 'LIKE', "%{$q}%");
             })
-            ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images:id,product_id,image_url,is_primary,display_order'])
+            ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images:id,product_id,image_url,is_primary,display_order']))
             ->take(15)
             ->get()
             ->map(function ($product) {
@@ -220,7 +224,7 @@ class ProductController extends Controller
         $product = Product::where('slug', $id)->orWhere('id', $id)->firstOrFail();
         $limit = (int) $request->get('limit', 4);
 
-        $related = Product::where('status', 'active')
+        $related = $this->applySalesCount(Product::where('status', 'active')
             ->where('id', '!=', $product->id)
             ->where(function ($q) use ($product) {
                 $q->where('category_id', $product->category_id);
@@ -228,7 +232,7 @@ class ProductController extends Controller
                     $q->orWhere('brand', $product->brand);
                 }
             })
-            ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images', 'specifications', 'features'])
+            ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images', 'specifications', 'features']))
             ->take($limit)
             ->get();
 
@@ -249,11 +253,11 @@ class ProductController extends Controller
             ]);
         }
 
-        $products = Product::where('status', 'active')
+        $products = $this->applySalesCount(Product::where('status', 'active')
             ->where(function ($q) use ($ids) {
                 $q->whereIn('id', $ids)->orWhereIn('slug', $ids);
             })
-            ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images', 'specifications', 'features'])
+            ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images', 'specifications', 'features']))
             ->get();
 
         $formatted = $products->map(fn ($p) => $this->formatProduct($p));
@@ -598,6 +602,14 @@ class ProductController extends Controller
             $features = $product->features->pluck('feature_text')->toArray();
         }
 
+        $realReviewCount = isset($product->reviews_count)
+            ? (int) $product->reviews_count
+            : ($product->relationLoaded('reviews') ? $product->reviews->count() : (int) $product->review_count);
+
+        $realRating = $realReviewCount > 0
+            ? round((float) ($product->reviews_avg_rating ?? ($product->relationLoaded('reviews') ? $product->reviews->avg('rating') : $product->rating)), 1)
+            : (float) ($product->rating ?: 5.0);
+
         return [
             'id' => (string) $product->id,
             'name' => $product->name,
@@ -612,8 +624,8 @@ class ProductController extends Controller
             'gallery' => $gallery,
             'specs' => $specs,
             'features' => $features,
-            'rating' => (float) $product->rating,
-            'review_count' => (int) $product->review_count,
+            'rating' => $realRating,
+            'review_count' => $realReviewCount,
             'sales_count' => (int) ($product->sales_count ?? 0),
             'stock' => (int) $product->stock,
             'status' => $product->status ?? 'active',

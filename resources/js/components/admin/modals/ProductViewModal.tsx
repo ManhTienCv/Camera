@@ -1,6 +1,6 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { X, Package } from 'lucide-react';
 import type { Product } from '../../../types';
 import { formatCurrency } from '../../../lib/utils';
 
@@ -23,11 +23,17 @@ export const ProductViewModal: React.FC<ProductViewModalProps> = ({ product, onC
         </div>
         <div className="py-4 space-y-4">
           <div className="flex items-center gap-4">
-            <img
-              src={product.image_url}
-              alt={product.name}
-              className="w-20 h-20 rounded-2xl object-cover border border-cream-200 dark:border-ink-700 bg-cream-50 dark:bg-ink-800"
-            />
+            {product.image_url && product.image_url.trim() !== '' ? (
+              <img
+                src={product.image_url}
+                alt={product.name}
+                className="w-20 h-20 rounded-2xl object-cover border border-cream-200 dark:border-ink-700 bg-cream-50 dark:bg-ink-800 shrink-0"
+              />
+            ) : (
+              <div className="w-20 h-20 rounded-2xl border border-cream-200 dark:border-ink-700 bg-cream-50 dark:bg-ink-800 shrink-0 flex items-center justify-center text-ink-400">
+                <Package size={24} />
+              </div>
+            )}
             <div>
               <h4 className="font-bold text-ink-900 dark:text-cream-50">{product.name}</h4>
               <p className="text-xs text-ink-500 dark:text-ink-400">Hãng: {product.brand}</p>

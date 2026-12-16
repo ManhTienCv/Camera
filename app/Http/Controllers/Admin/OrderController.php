@@ -140,24 +140,11 @@ class OrderController extends Controller
             }
         }
 
-        $response = [
+        return response()->json([
             'orders' => $orders,
             'tabCounts' => $tabCounts,
             'activeTab' => $activeTab ?: 'all',
-        ];
-
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json($response);
-        }
-
-        if (view()->exists('admin.orders.index')) {
-            return view('admin.orders.index', compact('orders', 'tabCounts', 'activeTab'));
-        }
-        if (view()->exists('admin.order.index')) {
-            return view('admin.order.index', compact('orders', 'tabCounts', 'activeTab'));
-        }
-
-        return response()->json($response);
+        ]);
     }
 
     /**
@@ -169,17 +156,6 @@ class OrderController extends Controller
             ->where('id', $id)
             ->orWhere('order_code', $id)
             ->firstOrFail();
-
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json($order);
-        }
-
-        if (view()->exists('admin.orders.show')) {
-            return view('admin.orders.show', compact('order'));
-        }
-        if (view()->exists('admin.order.show')) {
-            return view('admin.order.show', compact('order'));
-        }
 
         return response()->json($order);
     }

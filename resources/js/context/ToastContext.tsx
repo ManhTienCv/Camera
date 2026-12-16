@@ -85,8 +85,8 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     >
       {children}
 
-      {/* Floating Toast Notification Container */}
-      <div className="fixed top-5 right-5 z-[99999] flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 sm:px-0">
+      {/* Floating Toast Notification Container (top-20 để không che nút Giỏ hàng/Tài khoản trên sticky Header) */}
+      <div className="fixed top-20 right-4 sm:right-5 z-[99999] flex flex-col gap-2.5 max-w-sm w-[calc(100%-2rem)] sm:w-full pointer-events-none">
         {toasts.map((t) => {
           const getTheme = () => {
             switch (t.type) {

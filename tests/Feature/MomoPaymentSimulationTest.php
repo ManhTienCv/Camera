@@ -104,7 +104,7 @@ class MomoPaymentSimulationTest extends TestCase
         $response->assertStatus(422);
         $response->assertJson([
             'success' => false,
-            'message' => 'Không thể thanh toán cho đơn hàng đã bị hủy.',
+            'message' => 'Không thể thanh toán cho đơn hàng đã bị hủy hoặc hoàn trả.',
         ]);
     }
 }

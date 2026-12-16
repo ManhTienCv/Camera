@@ -527,9 +527,11 @@ export const AdminReviewsTab: React.FC = () => {
                 </div>
 
                 {/* Attached Images (with Lightbox click) */}
-                {rev.images && rev.images.length > 0 && (
+                {rev.images && rev.images.filter((u) => Boolean(u && u.trim())).length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {rev.images.map((imgUrl, idx) => (
+                    {rev.images
+                      .filter((u) => Boolean(u && u.trim()))
+                      .map((imgUrl, idx) => (
                       <button
                         key={idx}
                         onClick={() => setLightboxImage(imgUrl)}

@@ -544,20 +544,23 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </div>
 
               <div className="grid grid-cols-4 sm:grid-cols-6 gap-2.5">
-                {(formData.gallery || []).map((img, idx) => (
-                  <div key={idx} className="relative aspect-square rounded-2xl overflow-hidden border border-cream-200 dark:border-ink-700 shadow-2xs group">
-                    <img src={img} alt={`Gallery ${idx + 1}`} className="w-full h-full object-cover" />
-                    {/* Nút xóa nhỏ trên đầu ảnh */}
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveGalleryImage(idx)}
-                      className="absolute top-1.5 right-1.5 w-6 h-6 bg-rose-600 hover:bg-rose-700 active:scale-90 text-white rounded-full flex items-center justify-center transition-all cursor-pointer shadow-md z-10"
-                      title="Xóa ảnh này"
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                ))}
+                {(formData.gallery || []).map((img, idx) => {
+                  if (!img || !img.trim()) return null;
+                  return (
+                    <div key={idx} className="relative aspect-square rounded-2xl overflow-hidden border border-cream-200 dark:border-ink-700 shadow-2xs group">
+                      <img src={img} alt={`Gallery ${idx + 1}`} className="w-full h-full object-cover" />
+                      {/* Nút xóa nhỏ trên đầu ảnh */}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveGalleryImage(idx)}
+                        className="absolute top-1.5 right-1.5 w-6 h-6 bg-rose-600 hover:bg-rose-700 active:scale-90 text-white rounded-full flex items-center justify-center transition-all cursor-pointer shadow-md z-10"
+                        title="Xóa ảnh này"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  );
+                })}
 
                 <button
                   type="button"

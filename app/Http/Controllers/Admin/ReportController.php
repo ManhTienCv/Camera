@@ -118,7 +118,12 @@ class ReportController extends Controller
         $data = Cache::remember('admin_reports_index_data', 30, function () {
             $categoryRevenue = $this->categoryRevenue()->toArray();
             $totalOrders = Order::count();
-            $totalCustomers = DB::table('users')->where('role', '!=', 'admin')->count();
+            $totalCustomers = DB::table('users')
+                ->where(function ($q) {
+                    $q->whereNull('role')->orWhereNotIn('role', ['admin', 'guest']);
+                })
+                ->where('email', 'not like', '%@guest.camerahub.vn')
+                ->count();
             $dailyCollection = $this->dailyRevenue();
             $revenueByDate = $dailyCollection->toArray();
             $revenueByMonth = $this->periodRevenue($dailyCollection, 'month')->toArray();
@@ -133,14 +138,6 @@ class ReportController extends Controller
         });
 
         $data['isMock'] = false;
-
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json($data);
-        }
-
-        if (view()->exists('admin.reports.index')) {
-            return view('admin.reports.index', $data);
-        }
 
         return response()->json($data);
     }
@@ -204,14 +201,6 @@ class ReportController extends Controller
         });
 
         $chartData['isMock'] = false;
-
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json($chartData);
-        }
-
-        if (view()->exists('admin.reports.charts')) {
-            return view('admin.reports.charts', $chartData);
-        }
 
         return response()->json($chartData);
     }

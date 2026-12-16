@@ -47,7 +47,7 @@ class ChatController extends Controller
                     [
                         'name' => $guestName,
                         'password' => bcrypt(Str::random(32)),
-                        'role' => 'customer',
+                        'role' => 'guest',
                     ]
                 );
             }

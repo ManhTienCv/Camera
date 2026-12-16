@@ -10,6 +10,9 @@ import {
   Video,
   Circle,
   Package,
+  Disc,
+  Navigation,
+  Briefcase,
   Flame,
   Ticket,
   Copy,
@@ -24,7 +27,7 @@ import {
 import type { Page, Product, Category } from '../types';
 import { ProductCard } from '../components/ProductCard';
 import { api } from '../lib/api';
-import { formatPrice } from '../lib/utils';
+import { formatCurrency } from '../lib/utils';
 import { useToast } from '../context/ToastContext';
 
 interface Props {
@@ -38,6 +41,9 @@ const iconMap: Record<string, typeof Camera> = {
   Video,
   Circle,
   Package,
+  Disc,
+  Navigation,
+  Briefcase,
 };
 
 const BRANDS_SHOWCASE = [
@@ -410,12 +416,12 @@ export function HomePage({ onNavigate, categories }: Props) {
                     className="relative flex items-center bg-white dark:bg-ink-800/90 rounded-2xl border border-cream-200 dark:border-ink-700 overflow-hidden shadow-2xs group hover:border-accent-400 transition-colors"
                   >
                     {/* Left coupon stub */}
-                    <div className="w-24 bg-gradient-to-br from-accent-500 to-accent-600 text-white p-3 flex flex-col items-center justify-center text-center shrink-0">
+                    <div className="w-28 bg-gradient-to-br from-accent-500 to-accent-600 text-white p-3 flex flex-col items-center justify-center text-center shrink-0">
                       <span className="text-2xs uppercase tracking-wider font-bold opacity-80">ƯU ĐÃI</span>
-                      <span className="font-display font-bold text-sm mt-0.5">
+                      <span className="font-display font-bold text-sm mt-0.5 whitespace-nowrap">
                         {v.discount_type === 'percent'
                           ? `${v.discount_value}%`
-                          : formatPrice(v.discount_value).replace('₫', '')}
+                          : formatCurrency(Number(v.discount_value) || 0)}
                       </span>
                       <span className="text-2xs font-semibold opacity-90">GIẢM</span>
                     </div>
@@ -430,8 +436,10 @@ export function HomePage({ onNavigate, categories }: Props) {
                           <span className="font-mono font-bold text-xs text-ink-900 dark:text-cream-100 tracking-wider">
                             {v.code}
                           </span>
-                          <span className="text-3xs px-1.5 py-0.5 rounded bg-cream-100 dark:bg-ink-700 text-ink-500 dark:text-ink-300 font-semibold">
-                            {v.min_order_amount > 0 ? `Đơn từ ${formatPrice(v.min_order_amount)}` : 'Mọi đơn hàng'}
+                          <span className="text-3xs px-1.5 py-0.5 rounded bg-cream-100 dark:bg-ink-700 text-ink-500 dark:text-ink-300 font-semibold whitespace-nowrap">
+                            {Number(v.min_order_amount) > 0
+                              ? `Đơn từ ${formatCurrency(Number(v.min_order_amount))}`
+                              : 'Mọi đơn hàng'}
                           </span>
                         </div>
                         <p className="text-2xs text-ink-500 dark:text-ink-400 line-clamp-2 mt-1">

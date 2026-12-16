@@ -158,23 +158,32 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
     return `${diffDays} ngày trước`;
   };
 
-  // Generate dynamic notification list from real orders & products + rich fallback defaults
+  // Generate dynamic notification list 100% from real orders & products (không chèn thông báo mẫu giả)
   const allNotifications = useMemo<AdminNotification[]>(() => {
     const list: AdminNotification[] = [];
 
-    // 1. Pending/Processing orders from real data
+    // 1. Pending/Processing/Refund-pending orders from real data
     if (orders && orders.length > 0) {
       const activeOrders = orders.filter(
-        (o) => o.status === 'pending' || o.status === 'processing'
+        (o) =>
+          o.status === 'pending' ||
+          o.status === 'processing' ||
+          o.status === 'refund_pending' ||
+          o.payment_status === 'refund_pending'
       );
-      activeOrders.slice(0, 4).forEach((o) => {
+      activeOrders.slice(0, 6).forEach((o) => {
         const orderIdCode = o.order_code || (o.id ? o.id.slice(-6).toUpperCase() : 'NEW');
         const ts = o.created_at ? new Date(o.created_at).getTime() : Date.now() - 10 * 60 * 1000;
+        const isRefundPending = o.status === 'refund_pending' || o.payment_status === 'refund_pending';
         list.push({
           id: `order-${o.id}`,
           type: 'order',
-          title: `Đơn hàng #${orderIdCode} cần xử lý`,
-          message: `${o.customer_name} đã đặt đơn hàng trị giá ${formatCurrency(o.total_amount)}`,
+          title: isRefundPending
+            ? `Đơn hàng #${orderIdCode} chờ hoàn tiền`
+            : `Đơn hàng #${orderIdCode} cần xử lý`,
+          message: isRefundPending
+            ? `${o.customer_name} yêu cầu đối soát hoàn tiền (${formatCurrency(o.total_amount)})`
+            : `${o.customer_name} đã đặt đơn hàng trị giá ${formatCurrency(o.total_amount)}`,
           time: getRelativeTime(ts),
           timestamp: ts,
           isRead: readNotifIds.includes(`order-${o.id}`),
@@ -186,13 +195,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
     // 2. Low stock warnings from real products
     if (products && products.length > 0) {
       const lowStock = products.filter((p) => (p.stock ?? 0) <= 5);
-      lowStock.slice(0, 3).forEach((p, idx) => {
+      lowStock.slice(0, 4).forEach((p, idx) => {
         const ts = Date.now() - (idx + 1) * 35 * 60 * 1000;
         list.push({
           id: `stock-${p.id}`,
           type: 'stock',
-          title: `Cảnh báo tồn kho thấp`,
-          message: `${p.name} hiện chỉ còn ${p.stock} chiếc trong kho!`,
+          title: (p.stock ?? 0) === 0 ? 'Sản phẩm đã hết hàng' : 'Cảnh báo tồn kho thấp',
+          message:
+            (p.stock ?? 0) === 0
+              ? `${p.name} hiện đã hết hàng trong kho!`
+              : `${p.name} hiện chỉ còn ${p.stock} chiếc trong kho!`,
           time: getRelativeTime(ts),
           timestamp: ts,
           isRead: readNotifIds.includes(`stock-${p.id}`),
@@ -200,57 +212,6 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
         });
       });
     }
-
-    // 3. Realistic default alerts to ensure the admin experience is rich & functional out-of-the-box
-    const defaultAlerts: AdminNotification[] = [
-      {
-        id: 'def-order-1',
-        type: 'order',
-        title: 'Đơn hàng mới #CH-9085',
-        message: 'Khách hàng Trần Đình Phong vừa đặt máy Sony FX3 Cinema Line (89.900.000₫)',
-        time: '10 phút trước',
-        timestamp: Date.now() - 10 * 60 * 1000,
-        isRead: readNotifIds.includes('def-order-1'),
-        targetTab: 'orders',
-      },
-      {
-        id: 'def-stock-1',
-        type: 'stock',
-        title: 'Cảnh báo sắp hết hàng',
-        message: 'Canon EOS R5 Mark II hiện chỉ còn 2 máy tại kho chính. Hãy chuẩn bị nhập hàng!',
-        time: '35 phút trước',
-        timestamp: Date.now() - 35 * 60 * 1000,
-        isRead: readNotifIds.includes('def-stock-1'),
-        targetTab: 'products',
-      },
-      {
-        id: 'def-review-1',
-        type: 'review',
-        title: 'Đánh giá 5 sao mới',
-        message: 'Khách hàng Hoàng Long vừa đánh giá 5 sao cho sản phẩm Fujifilm X-T5.',
-        time: '2 giờ trước',
-        timestamp: Date.now() - 2 * 60 * 60 * 1000,
-        isRead: readNotifIds.includes('def-review-1'),
-        targetTab: 'reviews',
-      },
-      {
-        id: 'def-sys-1',
-        type: 'system',
-        title: 'Hệ thống vận hành tối ưu',
-        message: 'Bản sao lưu dữ liệu máy chủ và chứng thực thanh toán đã hoàn thành lúc 04:00 AM.',
-        time: 'Hôm nay',
-        timestamp: Date.now() - 6 * 60 * 60 * 1000,
-        isRead: readNotifIds.includes('def-sys-1'),
-        targetTab: 'dashboard',
-      },
-    ];
-
-    // Combine & avoid duplicated IDs
-    defaultAlerts.forEach((item) => {
-      if (!list.some((existing) => existing.id === item.id)) {
-        list.push(item);
-      }
-    });
 
     // Filter out dismissed notifications & sort by timestamp descending
     return list

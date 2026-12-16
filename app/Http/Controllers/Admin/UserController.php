@@ -15,7 +15,12 @@ class UserController extends Controller
      */
     public function index(Request $request)
     {
-        $query = User::query()->orderBy('id', 'desc');
+        $query = User::query()
+            ->where(function ($q) {
+                $q->whereNull('role')->orWhere('role', '!=', 'guest');
+            })
+            ->where('email', 'not like', '%@guest.camerahub.vn')
+            ->orderBy('id', 'desc');
 
         if ($request->filled('search')) {
             $search = trim($request->search);
@@ -46,32 +51,7 @@ class UserController extends Controller
             ];
         });
 
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json($users);
-        }
-
-        if (view()->exists('admin.users.index')) {
-            return view('admin.users.index', compact('users'));
-        }
-
         return response()->json($users);
-    }
-
-    /**
-     * Hiển thị form tạo người dùng mới
-     */
-    public function create()
-    {
-        return view('admin.users.create');
-    }
-
-    /**
-     * Hiển thị form chỉnh sửa người dùng
-     */
-    public function edit($id)
-    {
-        $user = User::findOrFail($id);
-        return view('admin.users.edit', compact('user'));
     }
 
     /**
@@ -80,14 +60,6 @@ class UserController extends Controller
     public function show(Request $request, $id)
     {
         $user = User::with(['orders' => fn ($q) => $q->latest()->limit(5)])->findOrFail($id);
-
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json($user);
-        }
-
-        if (view()->exists('admin.users.show')) {
-            return view('admin.users.show', compact('user'));
-        }
 
         return response()->json($user);
     }
@@ -113,14 +85,10 @@ class UserController extends Controller
             'phone' => $request->phone,
         ]);
 
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json([
-                'message' => 'Thêm người dùng thành công.',
-                'user' => $user,
-            ], 201);
-        }
-
-        return redirect()->route('admin.users.index')->with('success', 'Thêm người dùng thành công.');
+        return response()->json([
+            'message' => 'Thêm người dùng thành công.',
+            'user' => $user,
+        ], 201);
     }
 
     /**
@@ -151,14 +119,10 @@ class UserController extends Controller
 
         $user->update($updateData);
 
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json([
-                'message' => 'Cập nhật người dùng thành công.',
-                'user' => $user,
-            ]);
-        }
-
-        return redirect()->route('admin.users.index')->with('success', 'Cập nhật người dùng thành công.');
+        return response()->json([
+            'message' => 'Cập nhật người dùng thành công.',
+            'user' => $user,
+        ]);
     }
 
     /**
@@ -169,19 +133,13 @@ class UserController extends Controller
         $user = User::findOrFail($id);
 
         if ($user->id === 1 || $user->id === Auth::id()) {
-            $msg = 'Không thể xóa tài khoản Quản trị viên chính này!';
-            if ($request->wantsJson() || $request->is('api/*')) {
-                return response()->json(['error' => $msg], 403);
-            }
-            return redirect()->route('admin.users.index')->with('error', $msg);
+            return response()->json([
+                'error' => 'Không thể xóa tài khoản Quản trị viên chính này!',
+            ], 403);
         }
 
         $user->delete();
 
-        if ($request->wantsJson() || $request->is('api/*')) {
-            return response()->json(['message' => 'Xóa người dùng thành công.']);
-        }
-
-        return redirect()->route('admin.users.index')->with('success', 'Xóa người dùng thành công.');
+        return response()->json(['message' => 'Xóa người dùng thành công.']);
     }
 }

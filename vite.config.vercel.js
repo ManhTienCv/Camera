@@ -11,6 +11,35 @@ export default defineConfig({
     build: {
         outDir: 'dist',
         emptyOutDir: true,
-        chunkSizeWarningLimit: 1200,
+        rollupOptions: {
+            output: {
+                manualChunks(id) {
+                    const normalized = id.replace(/\\/g, '/');
+                    if (normalized.includes('/node_modules/')) {
+                        if (normalized.includes('/node_modules/lucide-react/')) {
+                            return 'vendor-icons';
+                        }
+                        if (
+                            normalized.includes('/node_modules/framer-motion/') ||
+                            normalized.includes('/node_modules/motion-dom/') ||
+                            normalized.includes('/node_modules/motion-utils/')
+                        ) {
+                            return 'vendor-motion';
+                        }
+                        if (normalized.includes('/node_modules/leaflet/')) {
+                            return 'vendor-maps';
+                        }
+                        if (
+                            normalized.includes('/node_modules/react/') ||
+                            normalized.includes('/node_modules/react-dom/') ||
+                            normalized.includes('/node_modules/scheduler/')
+                        ) {
+                            return 'vendor-react';
+                        }
+                    }
+                },
+            },
+        },
+        chunkSizeWarningLimit: 600,
     },
 });

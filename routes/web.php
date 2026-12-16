@@ -25,7 +25,7 @@ Route::get('/healthz', fn () => response('OK', 200)->header('Content-Type', 'tex
 Route::get('/up', fn () => response('OK', 200)->header('Content-Type', 'text/plain'));
 Route::get('/ping', fn () => response('pong', 200)->header('Content-Type', 'text/plain'));
 
-// Main React SPA Entrypoint
+// Main React SPA Entrypoint (loại trừ đường dẫn /api/* để tránh nuốt API 404 thành redirect 302)
 Route::get('/{any?}', function () {
     if (!file_exists(public_path('build/manifest.json'))) {
         $frontendUrl = env('FRONTEND_URL', 'https://camera-manhtien.vercel.app');
@@ -34,5 +34,5 @@ Route::get('/{any?}', function () {
         return redirect(rtrim($frontendUrl, '/') . $path . $query);
     }
     return view('app');
-})->where('any', '.*');
+})->where('any', '^(?!api(?:/|$)).*$');
 

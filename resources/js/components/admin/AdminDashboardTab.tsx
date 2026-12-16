@@ -831,14 +831,20 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
                   >
                     #{idx + 1}
                   </div>
-                  <img
-                    src={p.image_url}
-                    alt={p.name}
-                    className="w-12 h-12 rounded-xl object-cover border border-cream-200 dark:border-ink-600 shrink-0"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = 'none';
-                    }}
-                  />
+                  {p.image_url && p.image_url.trim() !== '' ? (
+                    <img
+                      src={p.image_url}
+                      alt={p.name}
+                      className="w-12 h-12 rounded-xl object-cover border border-cream-200 dark:border-ink-600 shrink-0"
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = 'none';
+                      }}
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-cream-100 dark:bg-ink-800 border border-cream-200 dark:border-ink-600 shrink-0 flex items-center justify-center text-ink-400">
+                      <Package size={18} />
+                    </div>
+                  )}
                   <div className="min-w-0">
                     <p className="font-bold text-sm text-ink-900 dark:text-cream-50 truncate">
                       {p.name}

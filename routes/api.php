@@ -8,11 +8,19 @@ use App\Http\Controllers\Api\CartController;
 use App\Http\Controllers\Api\OrderController;
 use App\Http\Controllers\Api\AuthController;
 
-// API Health Check Endpoint
-Route::get('/health', fn () => response()->json(['status' => 'ok', 'timestamp' => now()]));
+// API Health Check Endpoint (nhẹ, không query DB, phù hợp ping Keep-Alive UptimeRobot / Cron-job.org)
+Route::get('/health', fn () => response()->json([
+    'status' => 'ok',
+    'service' => 'camerahub-api',
+    'timestamp' => now()->toIso8601String(),
+]));
 
 Route::prefix('v1')->group(function () {
-    Route::get('/health', fn () => response()->json(['status' => 'ok', 'timestamp' => now()]));
+    Route::get('/health', fn () => response()->json([
+        'status' => 'ok',
+        'service' => 'camerahub-api',
+        'timestamp' => now()->toIso8601String(),
+    ]));
     // 1. Authentication & Profile
     Route::post('/auth/register', [AuthController::class, 'register']);
     Route::post('/auth/login', [AuthController::class, 'login']);
@@ -173,4 +181,12 @@ Route::prefix('v1')->group(function () {
         // Store Settings Management (MySQL persistent)
         Route::put('/admin/settings', [\App\Http\Controllers\Api\SettingController::class, 'update']);
     });
+});
+
+// Fallback JSON 404 cho mọi đường dẫn /api/* không tồn tại (không rơi sang SPA redirect 302)
+Route::fallback(function () {
+    return response()->json([
+        'success' => false,
+        'message' => 'Endpoint not found',
+    ], 404);
 });
