@@ -15,12 +15,16 @@ use Illuminate\Support\Facades\Cache;
 class ReportController extends Controller
 {
     /**
-     * Lấy danh sách các đơn hàng đã thanh toán hợp lệ (không bị hủy, hoàn)
+     * Lấy danh sách các đơn hàng đã thanh toán hợp lệ (loại trừ triệt để đơn hủy, hoàn hàng, chờ/đã hoàn tiền)
      */
     private function paidOrders(): Builder
     {
         return Order::query()->where('orders.created_at', '<=', now())
-            ->where('orders.order_status', '!=', 'cancelled')
+            ->whereNotIn('orders.order_status', ['cancelled', 'returned', 'return', 'returning', 'refund_pending'])
+            ->where(function ($pq) {
+                $pq->whereNull('orders.payment_status')
+                    ->orWhereNotIn('orders.payment_status', ['refunded', 'refund_pending']);
+            })
             ->where(function ($q) {
                 $q->where('orders.payment_status', 'completed')
                     ->orWhere('orders.payment_status', 'paid')
@@ -46,7 +50,13 @@ class ReportController extends Controller
             ->select('products.category_id', 'categories.name as category_name')
             ->selectRaw('COALESCE(SUM(order_items.price * order_items.quantity), 0) as total_revenue, COALESCE(SUM(order_items.quantity), 0) as total_qty')
             ->groupBy('products.category_id', 'categories.name')
-            ->orderByDesc('total_revenue')->get();
+            ->orderByDesc('total_revenue')->get()
+            ->map(fn ($row) => (object) [
+                'category_id' => $row->category_id,
+                'category_name' => $row->category_name,
+                'total_revenue' => (float) $row->total_revenue,
+                'total_qty' => (int) $row->total_qty,
+            ]);
     }
 
     /**
@@ -85,7 +95,15 @@ class ReportController extends Controller
             ->groupBy('products.id', 'products.name', 'products.image_url', 'products.price')
             ->orderByDesc('sold_qty')
             ->limit($limit)
-            ->get();
+            ->get()
+            ->map(fn ($row) => (object) [
+                'id' => $row->id,
+                'name' => $row->name,
+                'image_url' => $row->image_url,
+                'price' => (float) $row->price,
+                'sold_qty' => (int) $row->sold_qty,
+                'total_revenue' => (float) $row->total_revenue,
+            ]);
     }
 
     /**

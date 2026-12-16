@@ -15,14 +15,20 @@ class EmailService
      */
     public static function sendMail(string $toEmail, string $subject, string $fullHtml): bool
     {
-        $brevoApiKey = env('BREVO_API_KEY');
-        $mailer = env('MAIL_MAILER');
+        $brevoApiKey = (string) config('services.brevo.api_key', '');
+        $mailer = (string) config('mail.default', 'log');
+        $isRenderProduction = app()->isProduction() && (bool) config('services.brevo.is_render', false);
 
-        // 1. Gửi qua Brevo REST API nếu có BREVO_API_KEY hoặc MAIL_MAILER=brevo
-        if (!empty($brevoApiKey) || $mailer === 'brevo') {
+        // 1. Gửi qua Brevo REST API nếu đã cấu hình BREVO_API_KEY hoặc MAIL_MAILER=brevo
+        if ($brevoApiKey !== '' || $mailer === 'brevo') {
+            if ($brevoApiKey === '') {
+                Log::error("Brevo API send aborted for {$toEmail}: BREVO_API_KEY is empty.");
+                return false;
+            }
+
             try {
-                $fromEmail = config('mail.from.address', env('MAIL_FROM_ADDRESS', 'nvmtein@gmail.com'));
-                $fromName = config('mail.from.name', env('MAIL_FROM_NAME', 'CameraHub Store'));
+                $fromEmail = (string) (config('services.brevo.sender_email') ?: config('mail.from.address', 'nvmtein@gmail.com'));
+                $fromName = (string) (config('services.brevo.sender_name') ?: config('mail.from.name', 'CameraHub Store'));
 
                 $response = Http::withHeaders([
                     'api-key' => $brevoApiKey,
@@ -49,9 +55,18 @@ class EmailService
             } catch (\Throwable $e) {
                 Log::error("Brevo API Exception when sending to {$toEmail}: " . $e->getMessage());
             }
+
+            // Fail-fast: tuyệt đối không fallback xuống SMTP khi đã cấu hình Brevo để tránh treo 30-60s trên Render
+            return false;
         }
 
-        // 2. Gửi qua Laravel Mailer chuẩn (SMTP, Log...)
+        // Chặn fallback SMTP khi chạy Production trên Render (cổng SMTP 25/587 bị chặn gây treo request)
+        if ($isRenderProduction && $mailer === 'smtp') {
+            Log::error("Email send aborted on Render Production for {$toEmail}: BREVO_API_KEY is not configured and SMTP is blocked.");
+            return false;
+        }
+
+        // 2. Gửi qua Laravel Mailer chuẩn (chỉ dùng cho môi trường local / log / custom non-Render)
         try {
             Mail::html($fullHtml, function ($message) use ($toEmail, $subject) {
                 $message->to($toEmail)

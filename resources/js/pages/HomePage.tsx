@@ -96,34 +96,61 @@ export function HomePage({ onNavigate, categories }: Props) {
   const [featured, setFeatured] = useState<Product[]>([]);
   const [newProducts, setNewProducts] = useState<Product[]>([]);
   const [bestSellers, setBestSellers] = useState<Product[]>([]);
+  const [flashSaleProducts, setFlashSaleProducts] = useState<Product[]>([]);
   const [vouchers, setVouchers] = useState<any[]>([]);
   const [realReviews, setRealReviews] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
+  const loadHomeData = async (bypassCache: boolean = false) => {
+    setLoading(true);
+    setFetchError(null);
+    try {
+      const [feat, news, best, allProds, vList, revRes] = await Promise.all([
+        api.getFeaturedProducts('featured'),
+        api.getFeaturedProducts('new'),
+        api.getBestSellers(4),
+        api.getProducts({ refresh: bypassCache }).catch(() => []),
+        api.getAvailableVouchers().catch(() => []),
+        api.getFeaturedReviews(6).catch(() => ({ reviews: [] })),
+      ]);
+      setFeatured(feat || []);
+      setNewProducts(news || []);
+      setBestSellers(best || []);
+      setVouchers(vList || []);
+      setRealReviews(revRes?.reviews || []);
+
+      // Flash Sale: chỉ lấy sản phẩm giảm giá hợp lệ (original_price > price > 0), sắp theo % giảm sâu nhất
+      const pool = (allProds && allProds.length > 0 ? allProds : [...(feat || []), ...(news || []), ...(best || [])]);
+      const seen = new Set<string>();
+      const validDeals = pool
+        .filter((p) => {
+          if (!p || seen.has(String(p.id))) return false;
+          seen.add(String(p.id));
+          return p.price > 0 && p.original_price !== null && p.original_price > p.price && p.stock > 0;
+        })
+        .sort((a, b) => {
+          const pctA = ((a.original_price! - a.price) / a.original_price!) * 100;
+          const pctB = ((b.original_price! - b.price) / b.original_price!) * 100;
+          return pctB - pctA;
+        })
+        .slice(0, 4);
+      setFlashSaleProducts(validDeals);
+    } catch (e: any) {
+      console.error('Error fetching home products:', e);
+      setFetchError(
+        e?.message || 'Không thể tải dữ liệu trang chủ do kết nối máy chủ chậm hoặc bị gián đoạn.'
+      );
+      setVouchers([]);
+      setRealReviews([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    (async () => {
-      try {
-        const [feat, news, best, vList, revRes] = await Promise.all([
-          api.getFeaturedProducts('featured'),
-          api.getFeaturedProducts('new'),
-          api.getBestSellers(4),
-          api.getAvailableVouchers().catch(() => []),
-          api.getFeaturedReviews(6).catch(() => ({ reviews: [] })),
-        ]);
-        setFeatured(feat || []);
-        setNewProducts(news || []);
-        setBestSellers(best || []);
-        setVouchers(vList || []);
-        setRealReviews(revRes?.reviews || []);
-      } catch (e) {
-        console.error('Error fetching home products:', e);
-        setVouchers([]);
-        setRealReviews([]);
-      } finally {
-        setLoading(false);
-      }
-    })();
+    loadHomeData(false);
   }, []);
 
   const handleCopyVoucher = async (code: string) => {
@@ -204,7 +231,7 @@ export function HomePage({ onNavigate, categories }: Props) {
               { icon: Truck, title: 'Miễn phí vận chuyển', desc: 'Đơn hàng toàn quốc' },
               { icon: Shield, title: 'Bảo hành chính hãng', desc: 'Lên đến 24 tháng' },
               { icon: Headphones, title: 'Hỗ trợ 24/7', desc: 'Tư vấn chuyên nghiệp' },
-              { icon: CreditCard, title: 'Thanh toán linh hoạt', desc: 'VNPAY / MoMo / COD' },
+              { icon: CreditCard, title: 'Thanh toán linh hoạt', desc: 'VietQR 24/7 / MoMo / COD' },
             ].map((f, i) => (
               <div key={i} className="flex items-center gap-3">
                 <div className="w-11 h-11 bg-cream-100 dark:bg-ink-800 rounded-xl flex items-center justify-center shrink-0 transition-colors">
@@ -436,6 +463,74 @@ export function HomePage({ onNavigate, categories }: Props) {
       )}
 
       {/* 5. Categories (Nguyên bản) */}
+      {fetchError && !loading && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
+          <div className="p-6 rounded-3xl bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div>
+              <p className="font-bold text-sm text-rose-800 dark:text-rose-200">
+                Không thể tải danh sách sản phẩm từ máy chủ
+              </p>
+              <p className="text-xs text-rose-600 dark:text-rose-300 mt-1">{fetchError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadHomeData(true)}
+              className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs cursor-pointer shrink-0 active:scale-95 transition-all"
+            >
+              Thử lại ngay
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* 4.5 FLASH SALE — Ưu đãi giảm giá sâu hợp lệ (original_price > price > 0) */}
+      {flashSaleProducts.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-4">
+          <div className="rounded-3xl bg-gradient-to-br from-rose-500/10 via-amber-500/5 to-transparent dark:from-rose-950/40 dark:via-amber-950/20 dark:to-ink-900 border border-rose-200/80 dark:border-rose-900/60 p-5 sm:p-8 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500 text-white text-[11px] font-extrabold uppercase tracking-wider mb-2 shadow-2xs">
+                  <Sparkles size={12} />
+                  <span>Flash Sale Hôm Nay</span>
+                </div>
+                <h2 className="font-display font-bold text-2xl lg:text-3xl text-ink-900 dark:text-cream-50">
+                  Săn Deal Máy Ảnh & Phụ Kiện Giá Sốc
+                </h2>
+                <p className="text-xs sm:text-sm text-ink-500 dark:text-ink-400 mt-1">
+                  Các sản phẩm chính hãng đang áp dụng mức giảm giá tốt nhất trong ngày
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate({ name: 'catalog' })}
+                className="self-start sm:self-auto flex items-center gap-1.5 text-sm font-bold text-rose-600 dark:text-rose-400 hover:gap-2.5 transition-all cursor-pointer"
+              >
+                Xem tất cả ưu đãi <ArrowRight size={16} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-6">
+              {flashSaleProducts.map((p) => {
+                const pct =
+                  p.original_price && p.original_price > p.price
+                    ? Math.round(((p.original_price - p.price) / p.original_price) * 100)
+                    : 0;
+                return (
+                  <div key={p.id} className="relative">
+                    {pct > 0 && (
+                      <div className="absolute -top-2 -right-2 z-20 px-2.5 py-1 rounded-full bg-rose-600 text-white text-[11px] font-extrabold shadow-md">
+                        -{pct}%
+                      </div>
+                    )}
+                    <ProductCard product={p} onView={(slug) => onNavigate({ name: 'product', slug })} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16">
         <div className="flex items-end justify-between mb-8">
           <div>

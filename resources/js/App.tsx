@@ -14,6 +14,8 @@ import { CameraSelectorFloatingButton } from './components/CameraSelectorFloatin
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { api } from './lib/api';
+import { syncStoreSettingsFromServer } from './lib/settings';
+import { Loader2 } from 'lucide-react';
 import type { Page, Category } from './types';
 
 // Import trực tiếp các trang chính của người dùng để chuyển trang tức thì (0ms latency, không chờ nạp chunk)
@@ -140,12 +142,28 @@ export default function App() {
   const [page, setPage] = useState<Page>(() => parseLocation());
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
   const [selectorModalOpen, setSelectorModalOpen] = useState(false);
+  const [isColdStarting, setIsColdStarting] = useState(false);
   const shouldReduceMotion = useReducedMotion();
 
   useEffect(() => {
     const handleOpenSelector = () => setSelectorModalOpen(true);
     window.addEventListener('camerahub_open_selector', handleOpenSelector);
     return () => window.removeEventListener('camerahub_open_selector', handleOpenSelector);
+  }, []);
+
+  // Lắng nghe trạng thái cold-start từ API client (>3.5s) để hiển thị thông báo nhẹ cho người dùng
+  useEffect(() => {
+    const handleColdStart = (event: Event) => {
+      const detail = (event as CustomEvent<{ isSlow?: boolean }>).detail;
+      setIsColdStarting(Boolean(detail?.isSlow));
+    };
+    window.addEventListener('camerahub_cold_start_status', handleColdStart);
+    return () => window.removeEventListener('camerahub_cold_start_status', handleColdStart);
+  }, []);
+
+  // Đồng bộ cấu hình cửa hàng từ MySQL (GET /api/v1/settings) ngay khi khởi động ứng dụng
+  useEffect(() => {
+    syncStoreSettingsFromServer();
   }, []);
 
   useEffect(() => {
@@ -297,6 +315,18 @@ export default function App() {
         <AuthProvider>
           <WishlistProvider>
             <GoogleAuthHandler />
+            {isColdStarting && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[1200] max-w-[92vw] sm:max-w-lg px-4 py-2.5 rounded-2xl bg-ink-900/95 dark:bg-ink-800/95 text-cream-50 shadow-xl border border-amber-500/40 backdrop-blur-md flex items-center gap-2.5 text-xs font-medium animate-fade-in"
+              >
+                <Loader2 size={15} className="animate-spin text-amber-400 shrink-0" />
+                <span>
+                  Máy chủ đang khởi động sau thời gian nghỉ (~30–40 giây), dữ liệu sẽ hiển thị ngay khi sẵn sàng...
+                </span>
+              </div>
+            )}
             <CartProvider>
               <CompareProvider>
                 {page.name === 'admin' ? (

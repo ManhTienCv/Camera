@@ -26,6 +26,7 @@ class Order extends Model
         'shipping_fee',
         'discount_amount',
         'order_status',
+        'expires_at',
         'notes',
         'shipping_partner',
         'tracking_code',
@@ -43,6 +44,7 @@ class Order extends Model
         'total_amount' => 'float',
         'shipping_fee' => 'float',
         'discount_amount' => 'float',
+        'expires_at' => 'datetime',
         'refunded_at' => 'datetime',
     ];
 

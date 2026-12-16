@@ -17,6 +17,16 @@ return Application::configure(basePath: dirname(__DIR__))
             'auth.token' => \App\Http\Middleware\AuthenticateApiToken::class,
             'admin' => \App\Http\Middleware\RequireAdmin::class,
         ]);
+
+        // Ensure token auth & admin RBAC always execute BEFORE Route Model Binding (SubstituteBindings)
+        $middleware->prependToPriorityList(
+            \Illuminate\Routing\Middleware\SubstituteBindings::class,
+            \App\Http\Middleware\RequireAdmin::class,
+        );
+        $middleware->prependToPriorityList(
+            \App\Http\Middleware\RequireAdmin::class,
+            \App\Http\Middleware\AuthenticateApiToken::class,
+        );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

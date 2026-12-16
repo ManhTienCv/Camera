@@ -15,6 +15,7 @@ import {
   ArrowRight,
   X,
   MessageSquare,
+  Menu,
 } from 'lucide-react';
 import type { Page, User, Order, Product } from '../../types';
 import type { AdminTab } from './AdminSidebar';
@@ -42,6 +43,7 @@ interface AdminHeaderProps {
   orders?: Order[];
   products?: Product[];
   chatUnreadCount?: number;
+  onOpenMobileMenu?: () => void;
 }
 
 export const AdminHeader: React.FC<AdminHeaderProps> = ({
@@ -51,6 +53,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   orders = [],
   products = [],
   chatUnreadCount = 0,
+  onOpenMobileMenu,
 }) => {
   const { adminTheme, toggleAdminTheme } = useTheme();
   const isDark = adminTheme === 'dark';
@@ -329,14 +332,25 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   };
 
   return (
-    <header className="bg-white/95 dark:bg-ink-900/95 backdrop-blur-md border-b border-cream-200 dark:border-ink-800 px-5 sm:px-8 py-3 flex items-center justify-between sticky top-0 z-20 shadow-2xs flex-shrink-0 transition-colors duration-200">
-      {/* Left: Clean Brand Badge */}
-      <div className="flex items-center gap-2.5">
-        <div className="w-8 h-8 rounded-xl bg-accent-50 dark:bg-accent-950/50 border border-accent-200/80 dark:border-accent-800/80 text-accent-600 dark:text-accent-400 flex items-center justify-center shadow-2xs">
+    <header className="bg-white/95 dark:bg-ink-900/95 backdrop-blur-md border-b border-cream-200 dark:border-ink-800 px-4 sm:px-6 md:px-8 py-3 flex items-center justify-between gap-2 sticky top-0 z-20 shadow-2xs flex-shrink-0 transition-colors duration-200">
+      {/* Left: Mobile Drawer Hamburger + Clean Brand Badge */}
+      <div className="flex items-center gap-2.5 min-w-0">
+        {onOpenMobileMenu && (
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            className="md:hidden w-9 h-9 rounded-xl border border-cream-200 dark:border-ink-700 bg-white dark:bg-ink-800 text-ink-700 dark:text-cream-200 hover:text-accent-600 dark:hover:text-accent-400 flex items-center justify-center transition-all cursor-pointer shadow-2xs active:scale-95 shrink-0"
+            aria-label="Mở menu quản trị"
+            title="Mở menu quản trị"
+          >
+            <Menu size={18} />
+          </button>
+        )}
+        <div className="w-8 h-8 rounded-xl bg-accent-50 dark:bg-accent-950/50 border border-accent-200/80 dark:border-accent-800/80 text-accent-600 dark:text-accent-400 flex items-center justify-center shadow-2xs shrink-0">
           <ShieldCheck size={18} />
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-display font-bold text-ink-900 dark:text-cream-50 leading-none">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-sm font-display font-bold text-ink-900 dark:text-cream-50 leading-none truncate">
             CameraHub Admin
           </span>
         </div>

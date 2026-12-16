@@ -14,8 +14,17 @@ import {
   ExternalLink,
   RefreshCw,
   Smartphone,
+  Loader2,
 } from 'lucide-react';
-import { getStoreSettings, saveStoreSettings, resetStoreSettings, type StoreSettings } from '../../lib/settings';
+import {
+  DEFAULT_SETTINGS,
+  getStoreSettings,
+  saveStoreSettingsToServer,
+  syncStoreSettingsFromServer,
+  resetStoreSettings,
+  type StoreSettings,
+} from '../../lib/settings';
+import { vietqrService, normalizeVietQrBankId } from '../../services/vietqr.service';
 import { useToast } from '../../context/ToastContext';
 import { formatPrice } from '../../lib/utils';
 import { GlidingIndicator } from '../ui/GlidingIndicator';
@@ -27,24 +36,40 @@ interface AdminSettingsTabProps {
 type SettingsSubTab = 'general' | 'payment' | 'shipping' | 'system';
 
 const BANK_OPTIONS = [
-  { id: 'vietcombank', name: 'Vietcombank', fullName: 'Ngân hàng Ngoại Thương Việt Nam (VCB)' },
-  { id: 'mbbank', name: 'MB Bank', fullName: 'Ngân hàng TMCP Quân Đội (MB)' },
-  { id: 'techcombank', name: 'Techcombank', fullName: 'Ngân hàng Kỹ Thương Việt Nam (TCB)' },
-  { id: 'bidv', name: 'BIDV', fullName: 'Ngân hàng Đầu tư và Phát triển Việt Nam' },
-  { id: 'tpbank', name: 'TPBank', fullName: 'Ngân hàng Tiên Phong' },
-  { id: 'vpbank', name: 'VPBank', fullName: 'Ngân hàng Việt Nam Thịnh Vượng' },
-  { id: 'acb', name: 'ACB', fullName: 'Ngân hàng Á Châu' },
+  { id: 'VCB', name: 'Vietcombank', fullName: 'Ngân hàng TMCP Ngoại Thương Việt Nam (VCB)' },
+  { id: 'MB', name: 'MB Bank', fullName: 'Ngân hàng TMCP Quân Đội (MB)' },
+  { id: 'TCB', name: 'Techcombank', fullName: 'Ngân hàng Kỹ Thương Việt Nam (TCB)' },
+  { id: 'BIDV', name: 'BIDV', fullName: 'Ngân hàng Đầu tư và Phát triển Việt Nam (BIDV)' },
+  { id: 'ICB', name: 'VietinBank', fullName: 'Ngân hàng TMCP Công Thương Việt Nam (ICB)' },
+  { id: 'TPB', name: 'TPBank', fullName: 'Ngân hàng Tiên Phong (TPB)' },
+  { id: 'VPB', name: 'VPBank', fullName: 'Ngân hàng Việt Nam Thịnh Vượng (VPB)' },
+  { id: 'ACB', name: 'ACB', fullName: 'Ngân hàng Á Châu (ACB)' },
 ];
 
 export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ onSaveSuccess }) => {
   const toast = useToast();
   const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>('general');
-  const [formData, setFormData] = useState<StoreSettings>(() => getStoreSettings());
+  const [formData, setFormData] = useState<StoreSettings>(() => {
+    const initial = getStoreSettings();
+    return { ...initial, bankId: normalizeVietQrBankId(initial.bankId) };
+  });
+  const [isSaving, setIsSaving] = useState(false);
   const [isSavedRecently, setIsSavedRecently] = useState(false);
   const [isClearingCache, setIsClearingCache] = useState(false);
+  const [qrStatus, setQrStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [qrRetryKey, setQrRetryKey] = useState(0);
 
   useEffect(() => {
-    setFormData(getStoreSettings());
+    let active = true;
+    (async () => {
+      const synced = await syncStoreSettingsFromServer();
+      if (active) {
+        setFormData({ ...synced, bankId: normalizeVietQrBankId(synced.bankId) });
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleInputChange = <K extends keyof StoreSettings>(field: K, value: StoreSettings[K]) => {
@@ -54,21 +79,64 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ onSaveSucces
     }));
   };
 
-  const handleSave = (e?: React.FormEvent) => {
+  const normalizedBankId = normalizeVietQrBankId(formData.bankId);
+  const trimmedAccountNo = (formData.bankAccountNumber || '').replace(/\s+/g, '');
+  const hasValidQrParams = Boolean(normalizedBankId && trimmedAccountNo.length >= 4);
+
+  const sampleQrUrl = hasValidQrParams
+    ? vietqrService.generateQRUrl({
+        amount: 500000,
+        orderCode: 'TEST DON HANG',
+        template: 'compact2',
+        bankId: normalizedBankId,
+        accountNo: trimmedAccountNo,
+        accountName: formData.bankAccountName || '',
+      })
+    : '';
+
+  useEffect(() => {
+    setQrStatus(hasValidQrParams ? 'loading' : 'error');
+  }, [sampleQrUrl, hasValidQrParams, qrRetryKey]);
+
+  const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    saveStoreSettings(formData);
-    setIsSavedRecently(true);
-    toast.success('Đã lưu cấu hình hệ thống thành công!');
-    onSaveSuccess();
-    setTimeout(() => setIsSavedRecently(false), 3000);
+    setIsSaving(true);
+    try {
+      const payload: StoreSettings = {
+        ...formData,
+        bankId: normalizedBankId,
+        bankAccountNumber: trimmedAccountNo,
+      };
+      const saved = await saveStoreSettingsToServer(payload);
+      setFormData({ ...saved, bankId: normalizeVietQrBankId(saved.bankId) });
+      setIsSavedRecently(true);
+      toast.success('Đã lưu cấu hình hệ thống vào cơ sở dữ liệu thành công!');
+      onSaveSuccess();
+      setTimeout(() => setIsSavedRecently(false), 3000);
+    } catch (err: any) {
+      console.error('Failed to save store settings:', err);
+      toast.error(err?.message || 'Không thể lưu cấu hình lên máy chủ. Vui lòng thử lại.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleResetDefaults = () => {
-    if (window.confirm('Bạn có chắc chắn muốn khôi phục toàn bộ cài đặt về trạng thái mặc định của hệ thống?')) {
+  const handleResetDefaults = async () => {
+    if (!window.confirm('Bạn có chắc chắn muốn khôi phục toàn bộ cài đặt về trạng thái mặc định của hệ thống?')) {
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const saved = await saveStoreSettingsToServer(DEFAULT_SETTINGS);
+      setFormData({ ...saved, bankId: normalizeVietQrBankId(saved.bankId) });
+      toast.info('Đã khôi phục và lưu cài đặt mặc định vào hệ thống');
+      onSaveSuccess();
+    } catch {
       const reset = resetStoreSettings();
       setFormData(reset);
-      toast.info('Đã khôi phục cài đặt mặc định ban đầu');
-      onSaveSuccess();
+      toast.warning('Đã khôi phục mặc định trên trình duyệt nhưng chưa đồng bộ được lên máy chủ.');
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -87,10 +155,6 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ onSaveSucces
       toast.error('Không thể xóa bộ nhớ tạm');
     }
   };
-
-  const sampleQrUrl = `https://img.vietqr.io/image/${formData.bankId}-${formData.bankAccountNumber}-compact2.png?amount=500000&addInfo=TEST%20DON%20HANG&accountName=${encodeURIComponent(
-    formData.bankAccountName
-  )}`;
 
   return (
     <div className="max-w-5xl space-y-6 animate-fade-in pb-12">
@@ -123,11 +187,18 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ onSaveSucces
           </button>
           <button
             type="button"
+            disabled={isSaving}
             onClick={() => handleSave()}
-            className="flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-accent-500 hover:bg-accent-600 rounded-xl shadow-xs transition-all active:scale-95"
+            className="flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-accent-500 hover:bg-accent-600 rounded-xl shadow-xs transition-all active:scale-95 disabled:opacity-60"
           >
-            {isSavedRecently ? <CheckCircle2 size={16} /> : <Save size={16} />}
-            {isSavedRecently ? 'Đã lưu cấu hình' : 'Lưu tất cả thay đổi'}
+            {isSaving ? (
+              <Loader2 size={16} className="animate-spin" />
+            ) : isSavedRecently ? (
+              <CheckCircle2 size={16} />
+            ) : (
+              <Save size={16} />
+            )}
+            {isSaving ? 'Đang lưu...' : isSavedRecently ? 'Đã lưu cấu hình' : 'Lưu tất cả thay đổi'}
           </button>
         </div>
       </div>
@@ -346,7 +417,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ onSaveSucces
                   Ngân hàng thụ hưởng
                 </label>
                 <select
-                  value={formData.bankId}
+                  value={normalizedBankId}
                   onChange={(e) => {
                     const selected = BANK_OPTIONS.find((b) => b.id === e.target.value);
                     if (selected) {
@@ -484,15 +555,51 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ onSaveSucces
                   Xem trước mã VietQR khách nhìn thấy
                 </div>
 
-                <div className="p-3 bg-white rounded-2xl border-2 border-dashed border-emerald-300 shadow-xs inline-block mx-auto mb-4">
-                  <img
-                    src={sampleQrUrl}
-                    alt="VietQR Preview"
-                    className="w-48 h-48 object-contain rounded-lg"
-                    onError={(e) => {
-                      (e.target as HTMLElement).style.display = 'none';
-                    }}
-                  />
+                <div className="p-3 bg-white dark:bg-ink-950 rounded-2xl border-2 border-dashed border-emerald-300 dark:border-emerald-700/70 shadow-xs inline-flex items-center justify-center mx-auto mb-4 w-56 min-h-[216px] relative">
+                  {hasValidQrParams && sampleQrUrl && (
+                    <img
+                      key={`${sampleQrUrl}-${qrRetryKey}`}
+                      src={sampleQrUrl}
+                      alt="VietQR Preview"
+                      className={
+                        qrStatus === 'loaded'
+                          ? 'w-48 h-48 object-contain rounded-lg bg-white'
+                          : 'hidden'
+                      }
+                      onLoad={() => setQrStatus('loaded')}
+                      onError={() => setQrStatus('error')}
+                    />
+                  )}
+
+                  {qrStatus === 'loading' && hasValidQrParams && (
+                    <div className="flex flex-col items-center justify-center gap-2 text-ink-400 p-4">
+                      <Loader2 size={24} className="animate-spin text-emerald-500" />
+                      <span className="text-xs font-medium">Đang tạo ảnh VietQR...</span>
+                    </div>
+                  )}
+
+                  {(qrStatus === 'error' || !hasValidQrParams) && (
+                    <div className="flex flex-col items-center justify-center gap-2.5 text-center p-3">
+                      <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center border border-amber-200 dark:border-amber-800">
+                        <AlertTriangle size={20} />
+                      </div>
+                      <p className="text-[11px] font-semibold text-ink-700 dark:text-cream-200 leading-relaxed">
+                        {!hasValidQrParams
+                          ? 'Vui lòng chọn ngân hàng và nhập số tài khoản hợp lệ (tối thiểu 4 ký tự).'
+                          : `Không thể tải ảnh VietQR từ img.vietqr.io (Mã NH: ${normalizedBankId}, STK: ${trimmedAccountNo}).`}
+                      </p>
+                      {hasValidQrParams && (
+                        <button
+                          type="button"
+                          onClick={() => setQrRetryKey((k) => k + 1)}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-cream-100 dark:bg-ink-800 hover:bg-cream-200 dark:hover:bg-ink-700 text-ink-700 dark:text-cream-200 text-[11px] font-bold cursor-pointer"
+                        >
+                          <RefreshCw size={12} />
+                          Thử tải lại QR
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="text-left bg-cream-50 dark:bg-ink-800/60 p-4 rounded-2xl space-y-1.5 text-xs">

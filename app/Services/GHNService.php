@@ -9,17 +9,58 @@ class GHNService
 {
     private static function getBaseUrl(): string
     {
-        return env('GHN_API_URL', 'https://online-gateway.ghn.vn/shiip/public-api/v2');
+        return rtrim((string) config('services.ghn.base_url', 'https://online-gateway.ghn.vn/shiip/public-api/v2'), '/');
+    }
+
+    private static function getMasterDataBaseUrl(): string
+    {
+        $base = self::getBaseUrl();
+        return preg_replace('#/v2$#', '/master-data', $base) ?: 'https://online-gateway.ghn.vn/shiip/public-api/master-data';
     }
 
     private static function getToken(): string
     {
-        return env('GHN_API_TOKEN', '5a8e6646-a763-11f1-be93-ea52ad3d88b7');
+        return trim((string) config('services.ghn.token', ''));
     }
 
     private static function getShopId(): int
     {
-        return (int) env('GHN_SHOP_ID', 6643423);
+        return (int) config('services.ghn.shop_id', 0);
+    }
+
+    private static function getFromDistrictId(): int
+    {
+        return (int) config('services.ghn.from_district_id', 0);
+    }
+
+    private static function getFromWardCode(): string
+    {
+        return trim((string) config('services.ghn.from_ward_code', ''));
+    }
+
+    /**
+     * Trích xuất to_district_id & to_ward_code của người nhận từ tham số hoặc metadata đơn hàng
+     */
+    private static function extractRecipientLocation($order, array $overrides = []): array
+    {
+        $toDistrictId = (int) ($overrides['to_district_id'] ?? ($order->to_district_id ?? 0));
+        $toWardCode = trim((string) ($overrides['to_ward_code'] ?? ($order->to_ward_code ?? '')));
+
+        if (($toDistrictId <= 0 || $toWardCode === '') && !empty($order->notes)) {
+            if (preg_match('/\[GHN_DEST:(\d+):([A-Za-z0-9_-]+)\]/', (string) $order->notes, $matches)) {
+                if ($toDistrictId <= 0) {
+                    $toDistrictId = (int) $matches[1];
+                }
+                if ($toWardCode === '') {
+                    $toWardCode = trim($matches[2]);
+                }
+            }
+        }
+
+        return [
+            'to_district_id' => $toDistrictId,
+            'to_ward_code' => $toWardCode,
+        ];
     }
 
     /**
@@ -27,14 +68,21 @@ class GHNService
      */
     public static function getProvinces(): array
     {
+        $token = self::getToken();
+        if ($token === '') {
+            return [];
+        }
+
         try {
             $response = Http::withHeaders([
-                'Token' => self::getToken(),
-            ])->withoutVerifying()->timeout(10)->get('https://online-gateway.ghn.vn/shiip/public-api/master-data/province');
+                'Token' => $token,
+            ])->timeout(10)->get(self::getMasterDataBaseUrl() . '/province');
 
             if ($response->successful()) {
                 return $response->json('data') ?? [];
             }
+
+            Log::warning('GHN getProvinces failed', ['status' => $response->status()]);
         } catch (\Throwable $e) {
             Log::error('GHN getProvinces error: ' . $e->getMessage());
         }
@@ -47,16 +95,23 @@ class GHNService
      */
     public static function getDistricts(int $provinceId): array
     {
+        $token = self::getToken();
+        if ($token === '' || $provinceId <= 0) {
+            return [];
+        }
+
         try {
             $response = Http::withHeaders([
-                'Token' => self::getToken(),
-            ])->withoutVerifying()->timeout(10)->post('https://online-gateway.ghn.vn/shiip/public-api/master-data/district', [
+                'Token' => $token,
+            ])->timeout(10)->post(self::getMasterDataBaseUrl() . '/district', [
                 'province_id' => $provinceId,
             ]);
 
             if ($response->successful()) {
                 return $response->json('data') ?? [];
             }
+
+            Log::warning('GHN getDistricts failed', ['status' => $response->status(), 'province_id' => $provinceId]);
         } catch (\Throwable $e) {
             Log::error('GHN getDistricts error: ' . $e->getMessage());
         }
@@ -69,16 +124,23 @@ class GHNService
      */
     public static function getWards(int $districtId): array
     {
+        $token = self::getToken();
+        if ($token === '' || $districtId <= 0) {
+            return [];
+        }
+
         try {
             $response = Http::withHeaders([
-                'Token' => self::getToken(),
-            ])->withoutVerifying()->timeout(10)->post('https://online-gateway.ghn.vn/shiip/public-api/master-data/ward', [
+                'Token' => $token,
+            ])->timeout(10)->post(self::getMasterDataBaseUrl() . '/ward', [
                 'district_id' => $districtId,
             ]);
 
             if ($response->successful()) {
                 return $response->json('data') ?? [];
             }
+
+            Log::warning('GHN getWards failed', ['status' => $response->status(), 'district_id' => $districtId]);
         } catch (\Throwable $e) {
             Log::error('GHN getWards error: ' . $e->getMessage());
         }
@@ -91,61 +153,88 @@ class GHNService
      */
     public static function calculateFee(int $toDistrictId, string $toWardCode, int $weightGram = 1000, int $insuranceValue = 0): array
     {
-        $fromDistrictId = (int) env('GHN_SENDER_DISTRICT_ID', 1482); // Bắc Từ Liêm, HN (theo shop)
+        $token = self::getToken();
+        $shopId = self::getShopId();
+        $fromDistrictId = self::getFromDistrictId();
 
-        try {
-            $response = Http::withHeaders([
-                'Token' => self::getToken(),
-                'ShopId' => self::getShopId(),
-            ])->withoutVerifying()->timeout(10)->post(self::getBaseUrl() . '/shipping-order/fee', [
-                'from_district_id' => $fromDistrictId,
-                'service_type_id' => 2, // 2: Chuẩn Hàng nhẹ E-commerce
-                'to_district_id' => $toDistrictId,
-                'to_ward_code' => (string) $toWardCode,
-                'weight' => max(200, $weightGram),
-                'insurance_value' => min($insuranceValue, 1000000),
-            ]);
+        if ($token !== '' && $shopId > 0 && $fromDistrictId > 0 && $toDistrictId > 0 && trim($toWardCode) !== '') {
+            try {
+                $response = Http::withHeaders([
+                    'Token' => $token,
+                    'ShopId' => $shopId,
+                ])->timeout(10)->post(self::getBaseUrl() . '/shipping-order/fee', [
+                    'from_district_id' => $fromDistrictId,
+                    'service_type_id' => 2,
+                    'to_district_id' => $toDistrictId,
+                    'to_ward_code' => trim($toWardCode),
+                    'weight' => max(200, $weightGram),
+                    'insurance_value' => max(0, min($insuranceValue, 5000000)),
+                ]);
 
-            $data = $response->json();
-            if ($response->successful() && isset($data['data']['total'])) {
-                return [
-                    'success' => true,
-                    'total' => (float) $data['data']['total'],
-                    'service_fee' => (float) ($data['data']['service_fee'] ?? $data['data']['total']),
-                    'insurance_fee' => (float) ($data['data']['insurance_fee'] ?? 0),
-                    'expected_delivery_time' => $data['data']['expected_delivery_time'] ?? null,
-                ];
+                $data = $response->json();
+                if ($response->successful() && isset($data['data']['total'])) {
+                    return [
+                        'success' => true,
+                        'total' => (float) $data['data']['total'],
+                        'service_fee' => (float) ($data['data']['service_fee'] ?? $data['data']['total']),
+                        'insurance_fee' => (float) ($data['data']['insurance_fee'] ?? 0),
+                        'expected_delivery_time' => $data['data']['expected_delivery_time'] ?? null,
+                    ];
+                }
+
+                Log::warning('GHN calculateFee failed:', ['status' => $response->status(), 'response' => $data]);
+            } catch (\Throwable $e) {
+                Log::error('GHN calculateFee error: ' . $e->getMessage());
             }
-
-            Log::warning('GHN calculateFee failed:', ['response' => $data]);
-        } catch (\Throwable $e) {
-            Log::error('GHN calculateFee error: ' . $e->getMessage());
         }
 
-        // Fallback default standard rate
+        // Fallback êm về cước nội bộ chuẩn trong cấu hình cửa hàng (mặc định 30.000đ)
+        $policy = \App\Models\StoreSetting::getShippingPolicy();
+        $fallbackFee = (float) ($policy['shippingFee'] ?? 30000);
+
         return [
             'success' => true,
-            'total' => 21000,
-            'service_fee' => 21000,
+            'total' => $fallbackFee,
+            'service_fee' => $fallbackFee,
             'insurance_fee' => 0,
             'is_fallback' => true,
         ];
     }
 
     /**
-     * 5. Tạo đơn vận chuyển sang Giao Hàng Nhanh
+     * 5. Tạo đơn vận chuyển sang Giao Hàng Nhanh (bắt buộc đúng địa chỉ quận/phường người nhận & có GHN_TOKEN)
      */
-    public static function createShippingOrder($order): array
+    public static function createShippingOrder($order, array $recipientOverrides = []): array
     {
-        $toDistrictId = (int) env('GHN_SENDER_DISTRICT_ID', 1485); // Cầu Giấy
-        $toWardCode = (string) env('GHN_SENDER_WARD_CODE', "1A0607");
+        $token = self::getToken();
+        $shopId = self::getShopId();
 
-        $items = $order->items && count($order->items) > 0 
+        if ($token === '' || $shopId <= 0) {
+            Log::warning('GHN createShippingOrder skipped: GHN_TOKEN or GHN_SHOP_ID is not configured.');
+            return [
+                'success' => false,
+                'message' => 'Hệ thống chưa cấu hình GHN_TOKEN hoặc GHN_SHOP_ID hợp lệ. Vui lòng cập nhật biến môi trường GHN để tạo vận đơn.',
+            ];
+        }
+
+        $location = self::extractRecipientLocation($order, $recipientOverrides);
+        $toDistrictId = $location['to_district_id'];
+        $toWardCode = $location['to_ward_code'];
+
+        if ($toDistrictId <= 0 || $toWardCode === '') {
+            Log::info("GHN createShippingOrder skipped for order #{$order->id}: missing recipient to_district_id / to_ward_code.");
+            return [
+                'success' => false,
+                'message' => 'Đơn hàng chưa có mã Quận/Huyện và Phường/Xã GHN hợp lệ của người nhận để tạo vận đơn tự động.',
+            ];
+        }
+
+        $items = $order->items && count($order->items) > 0
             ? $order->items->map(function ($item) {
                 return [
-                    'name' => $item->name,
-                    'quantity' => (int) $item->quantity,
-                    'price' => min((int) $item->price, 50000), // An toàn hạn mức
+                    'name' => (string) $item->name,
+                    'quantity' => max(1, (int) $item->quantity),
+                    'price' => max(0, (int) round((float) $item->price)),
                     'weight' => 500,
                     'category' => [
                         'level1' => 'Máy ảnh & Phụ kiện',
@@ -156,43 +245,56 @@ class GHNService
                 [
                     'name' => 'Thiết bị máy ảnh CameraHub',
                     'quantity' => 1,
-                    'price' => 50000,
+                    'price' => max(0, (int) round((float) $order->total_amount)),
                     'weight' => 500,
-                ]
+                ],
             ];
 
-        // Nếu COD vượt hạn mức tài khoản chưa xác thực (60.000đ), điều chỉnh COD về mức an toàn 0đ hoặc 50.000đ để GHN luôn chấp nhận đơn
-        $isCod = $order->payment_method === 'cod';
-        $safeCodAmount = $isCod ? min((int) $order->total_amount, 50000) : 0;
+        $isCod = ($order->payment_method ?? 'cod') === 'cod';
+        $codAmount = $isCod ? max(0, (int) round((float) $order->total_amount)) : 0;
         $paymentTypeId = $isCod ? 2 : 1; // 1: Người gửi trả cước, 2: Người nhận trả
+
+        $storeSettings = \App\Models\StoreSetting::getAllPublic();
+        $returnPhone = trim((string) config('services.ghn.return_phone', '')) ?: trim((string) ($storeSettings['phone'] ?? '19006868'));
+        $returnAddress = trim((string) config('services.ghn.return_address', '')) ?: trim((string) ($storeSettings['address'] ?? 'TP. Hồ Chí Minh'));
+        $cleanNote = trim((string) preg_replace('/\s*\[GHN_DEST:\d+:[A-Za-z0-9_-]+\]/', '', (string) ($order->notes ?? '')));
 
         $payload = [
             'payment_type_id' => $paymentTypeId,
-            'note' => $order->notes ?: 'Đơn hàng CameraHub test đồ án',
+            'note' => $cleanNote !== '' ? $cleanNote : ('Đơn hàng CameraHub #' . ($order->order_code ?: $order->id)),
             'required_note' => 'CHOXEMHANGKHONGTHU',
-            'return_phone' => '0867015044',
-            'return_address' => 'Ao Bia Đức Diễn, Phường Phúc Diễn, Quận Bắc Từ Liêm, Hà Nội',
+            'return_phone' => $returnPhone,
+            'return_address' => $returnAddress,
             'to_name' => $order->customer_name ?: 'Khách hàng CameraHub',
-            'to_phone' => $order->customer_phone ?: '0867015044',
-            'to_address' => $order->shipping_address ?: 'Số 10 Cầu Giấy, Phường Dịch Vọng Hậu',
+            'to_phone' => (string) $order->customer_phone,
+            'to_address' => (string) $order->shipping_address,
             'to_ward_code' => $toWardCode,
             'to_district_id' => $toDistrictId,
-            'cod_amount' => $safeCodAmount,
+            'cod_amount' => $codAmount,
             'content' => 'Thiết bị máy ảnh, phụ kiện từ CameraHub',
             'weight' => max(500, count($items) * 500),
             'length' => 15,
             'width' => 15,
             'height' => 10,
             'service_type_id' => 2,
-            'insurance_value' => 0,
+            'insurance_value' => max(0, min((int) round((float) $order->total_amount), 5000000)),
             'items' => $items,
         ];
 
+        $fromDistrictId = self::getFromDistrictId();
+        $fromWardCode = self::getFromWardCode();
+        if ($fromDistrictId > 0) {
+            $payload['from_district_id'] = $fromDistrictId;
+        }
+        if ($fromWardCode !== '') {
+            $payload['from_ward_code'] = $fromWardCode;
+        }
+
         try {
             $response = Http::withHeaders([
-                'Token' => self::getToken(),
-                'ShopId' => self::getShopId(),
-            ])->withoutVerifying()->timeout(15)->post(self::getBaseUrl() . '/shipping-order/create', $payload);
+                'Token' => $token,
+                'ShopId' => $shopId,
+            ])->timeout(15)->post(self::getBaseUrl() . '/shipping-order/create', $payload);
 
             $data = $response->json();
             if ($response->successful() && isset($data['data']['order_code'])) {
@@ -216,9 +318,8 @@ class GHNService
                 ];
             }
 
-            Log::warning('GHN createShippingOrder API returned error:', ['response' => $data]);
-            
-            // Nếu bị lỗi từ GHN, trả về message chi tiết từ GHN để người dùng nắm rõ
+            Log::warning('GHN createShippingOrder API returned error:', ['status' => $response->status(), 'response' => $data]);
+
             $errMsg = $data['code_message_value'] ?? ($data['message'] ?? 'Lỗi tạo đơn GHN');
             return [
                 'success' => false,
@@ -239,7 +340,13 @@ class GHNService
      */
     public static function cancelOrder($orderCodes): array
     {
-        $codes = is_array($orderCodes) ? $orderCodes : [trim($orderCodes)];
+        $token = self::getToken();
+        $shopId = self::getShopId();
+        if ($token === '' || $shopId <= 0) {
+            return ['success' => false, 'message' => 'Chưa cấu hình GHN_TOKEN/GHN_SHOP_ID.'];
+        }
+
+        $codes = is_array($orderCodes) ? $orderCodes : [trim((string) $orderCodes)];
         $codes = array_values(array_filter($codes));
 
         if (empty($codes)) {
@@ -248,9 +355,9 @@ class GHNService
 
         try {
             $response = Http::withHeaders([
-                'Token' => self::getToken(),
-                'ShopId' => self::getShopId(),
-            ])->withoutVerifying()->timeout(10)->post(self::getBaseUrl() . '/switch-status/cancel', [
+                'Token' => $token,
+                'ShopId' => $shopId,
+            ])->timeout(10)->post(self::getBaseUrl() . '/switch-status/cancel', [
                 'order_codes' => $codes,
             ]);
 
@@ -282,14 +389,15 @@ class GHNService
      */
     public static function getOrderDetail(string $orderCode): ?array
     {
-        if (empty($orderCode) || str_starts_with($orderCode, '#GHN')) {
+        $token = self::getToken();
+        if ($token === '' || empty($orderCode) || str_starts_with($orderCode, '#GHN')) {
             return null;
         }
 
         try {
             $response = Http::withHeaders([
-                'Token' => self::getToken(),
-            ])->withoutVerifying()->timeout(10)->post(self::getBaseUrl() . '/shipping-order/detail', [
+                'Token' => $token,
+            ])->timeout(10)->post(self::getBaseUrl() . '/shipping-order/detail', [
                 'order_code' => trim($orderCode),
             ]);
 

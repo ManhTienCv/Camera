@@ -10,14 +10,34 @@ export const productsApi = {
   getBrands: () => request<Array<{ id: string; name: string; slug: string; logo_url: string | null }>>('/brands'),
 
   // Products
-  getProducts: (params?: { category?: string; brand?: string; sort?: string; q?: string }) => {
+  getProducts: (params?: {
+    category?: string;
+    brand?: string;
+    sort?: string;
+    q?: string;
+    include_inactive?: boolean;
+    refresh?: boolean;
+  }) => {
     const searchParams = new URLSearchParams();
     if (params?.category) searchParams.append('category', params.category);
     if (params?.brand) searchParams.append('brand', params.brand);
     if (params?.sort) searchParams.append('sort', params.sort);
     if (params?.q) searchParams.append('q', params.q);
+    if (params?.include_inactive) searchParams.append('include_inactive', '1');
+    if (params?.refresh) searchParams.append('refresh', '1');
     const query = searchParams.toString();
-    return request<Product[]>(`/products${query ? `?${query}` : ''}`);
+
+    const headers: Record<string, string> = {};
+    if (params?.include_inactive) {
+      const adminToken = localStorage.getItem('camera_admin_token');
+      if (adminToken) {
+        headers['Authorization'] = `Bearer ${adminToken}`;
+      }
+    }
+
+    return request<Product[]>(`/products${query ? `?${query}` : ''}`, {
+      headers,
+    });
   },
 
   getFeaturedProducts: (type: 'featured' | 'new' = 'featured') =>

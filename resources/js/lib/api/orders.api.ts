@@ -76,6 +76,8 @@ export const ordersApi = {
     city: string;
     payment_method?: string;
     voucher_code?: string;
+    to_district_id?: number;
+    to_ward_code?: string;
     items: Array<{ product_id: string; name: string; price: number; quantity: number; image_url: string }>;
   }) =>
     request<Order>('/orders', {
@@ -83,10 +85,26 @@ export const ordersApi = {
       body: JSON.stringify(orderData),
     }),
 
-  getOrder: (id: string) => request<Order>(`/orders/${id}`),
+  getOrder: (id: string, bypassCache: boolean = false) =>
+    request<Order>(`/orders/${id}${bypassCache ? '?refresh=1' : ''}`),
+
+  notifyTransfer: (id: string) =>
+    request<{ already_paid?: boolean; message: string; order: Order }>(`/orders/${id}/notify-transfer`, {
+      method: 'POST',
+    }),
+
+  checkPaymentStatus: (id: string) =>
+    request<{
+      id: string;
+      order_code: string;
+      payment_status: string;
+      payment_method: string;
+      is_paid: boolean;
+      total_amount: number;
+    }>(`/orders/${id}/payment-status?refresh=1`),
 
   confirmPayment: (id: string) =>
-    request<{ message: string; order: Order }>(`/orders/${id}/confirm-payment`, {
+    request<{ message: string; order: Order }>(`/admin/orders/${id}/confirm-payment`, {
       method: 'POST',
     }),
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
@@ -21,12 +21,13 @@ import {
   X,
   Phone,
   Calendar,
+  AlertTriangle,
 } from 'lucide-react';
 import type { Page, Order } from '../types';
 import { api } from '../lib/api';
 import { formatCurrency } from '../lib/utils';
 import { useToast } from '../context/ToastContext';
-import { vietqrService, VIETQR_CONFIG } from '../services/vietqr.service';
+import { vietqrService } from '../services/vietqr.service';
 
 interface Props {
   orderId: string;
@@ -42,6 +43,7 @@ export function OrderSuccessPage({ orderId, onNavigate }: Props) {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [confirmingPayment, setConfirmingPayment] = useState(false);
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
+  const [transferNotified, setTransferNotified] = useState(false);
   const [openingMomo, setOpeningMomo] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
 
@@ -49,31 +51,93 @@ export function OrderSuccessPage({ orderId, onNavigate }: Props) {
   const [viewMode, setViewMode] = useState<'momo' | 'order'>('order');
   const [momoCountdown, setMomoCountdown] = useState<number>(3);
 
-  // 15-minute Session Countdown Timer (For VietQR Pending)
+  // 15-minute Payment Hold Countdown Timer (Đồng bộ trực tiếp theo order.expires_at từ server)
   const [timeLeft, setTimeLeft] = useState<number>(CHECKOUT_DURATION_SECONDS);
   const [isExpired, setIsExpired] = useState<boolean>(false);
+  const [, setSettingsTick] = useState(0);
+  const syncedExpiredOrderRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const storedDeadline = sessionStorage.getItem('camerahub_checkout_deadline');
-    let targetDeadline = storedDeadline ? parseInt(storedDeadline, 10) : 0;
+    const handleSettingsUpdated = () => setSettingsTick((t) => t + 1);
+    window.addEventListener('store_settings_updated', handleSettingsUpdated);
+    return () => window.removeEventListener('store_settings_updated', handleSettingsUpdated);
+  }, []);
 
-    if (!targetDeadline || targetDeadline <= Date.now()) {
-      targetDeadline = Date.now() + CHECKOUT_DURATION_SECONDS * 1000;
-      sessionStorage.setItem('camerahub_checkout_deadline', String(targetDeadline));
+  useEffect(() => {
+    if (!order) return;
+
+    const isOnlinePending =
+      (order.payment_method === 'vietqr' || order.payment_method === 'bank_transfer' || order.payment_method === 'momo') &&
+      !paymentConfirmed &&
+      order.status === 'pending';
+
+    if (order.status === 'cancelled') {
+      setTimeLeft(0);
+      setIsExpired(true);
+      return;
+    }
+
+    if (!isOnlinePending) {
+      setIsExpired(false);
+      return;
+    }
+
+    let targetDeadline = 0;
+    if (order.expires_at) {
+      const parsed = new Date(order.expires_at).getTime();
+      if (Number.isFinite(parsed)) {
+        targetDeadline = parsed;
+      }
+    }
+
+    // Fallback chỉ dành cho đơn cũ trước khi có cột expires_at
+    if (!targetDeadline) {
+      const storageKey = `camerahub_order_deadline_${order.id}`;
+      const storedDeadline = sessionStorage.getItem(storageKey);
+      const parsedStored = storedDeadline ? parseInt(storedDeadline, 10) : 0;
+      if (parsedStored > 0) {
+        targetDeadline = parsedStored;
+      } else if (order.created_at && Number.isFinite(new Date(order.created_at).getTime())) {
+        targetDeadline = new Date(order.created_at).getTime() + CHECKOUT_DURATION_SECONDS * 1000;
+        sessionStorage.setItem(storageKey, String(targetDeadline));
+      } else {
+        targetDeadline = Date.now() + CHECKOUT_DURATION_SECONDS * 1000;
+        sessionStorage.setItem(storageKey, String(targetDeadline));
+      }
     }
 
     const updateTimer = () => {
       const remaining = Math.max(0, Math.floor((targetDeadline - Date.now()) / 1000));
       setTimeLeft(remaining);
-      if (remaining <= 0) {
-        setIsExpired(true);
-      }
+      setIsExpired(remaining <= 0);
     };
 
     updateTimer();
     const timer = setInterval(updateTimer, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [order?.id, order?.expires_at, order?.created_at, order?.status, order?.payment_method, paymentConfirmed]);
+
+  // Khi đồng hồ đếm ngược chạm 00:00, tự động gọi lại server để kích hoạt lazy-expire và đồng bộ trạng thái đơn thật
+  useEffect(() => {
+    if (!isExpired || !order || paymentConfirmed || order.status !== 'pending') return;
+    if (syncedExpiredOrderRef.current === order.id) return;
+    syncedExpiredOrderRef.current = order.id;
+
+    (async () => {
+      try {
+        const refreshed = await api.getOrder(order.id, true);
+        if (refreshed) {
+          setOrder(refreshed);
+          if (refreshed.payment_status === 'paid' || refreshed.payment_status === 'completed') {
+            setPaymentConfirmed(true);
+            setIsExpired(false);
+          }
+        }
+      } catch (err) {
+        console.warn('Could not refresh expired order status:', err);
+      }
+    })();
+  }, [isExpired, order, paymentConfirmed]);
 
   // Lock body scroll when receipt modal is open
   useEffect(() => {
@@ -146,18 +210,35 @@ export function OrderSuccessPage({ orderId, onNavigate }: Props) {
     if (!order) return;
     setConfirmingPayment(true);
     try {
-      const res = await api.confirmPayment(order.id);
+      const res = await api.notifyTransfer(order.id);
       if (res && res.order) {
         setOrder(res.order);
       }
-      setPaymentConfirmed(true);
-      toast.success(
-        `Xác nhận thanh toán thành công! Thông báo đơn hàng đã gửi về email ${order.customer_email || ''}`
+
+      const updatedOrder = res?.order || order;
+      const isPaidNow =
+        Boolean(res?.already_paid) ||
+        updatedOrder?.payment_status === 'paid' ||
+        updatedOrder?.payment_status === 'completed';
+
+      if (isPaidNow) {
+        setPaymentConfirmed(true);
+        toast.success(
+          res?.message ||
+            `Đơn hàng đã được xác nhận thanh toán thành công! Hóa đơn đã gửi về email ${updatedOrder?.customer_email || ''}`
+        );
+      } else {
+        setTransferNotified(true);
+        toast.info(
+          res?.message ||
+            'Đã ghi nhận thông báo chuyển khoản! Đơn hàng đang chờ hệ thống hoặc Quản trị viên xác nhận thanh toán.'
+        );
+      }
+    } catch (e: any) {
+      console.error('Failed to notify transfer / check payment status:', e);
+      toast.error(
+        e?.message || 'Không thể gửi thông báo hoặc kiểm tra trạng thái thanh toán. Vui lòng thử lại.'
       );
-    } catch (e) {
-      console.error('Failed to auto-confirm payment:', e);
-      setPaymentConfirmed(true);
-      toast.success('Xác nhận thanh toán thành công!');
     } finally {
       setConfirmingPayment(false);
     }
@@ -191,7 +272,13 @@ export function OrderSuccessPage({ orderId, onNavigate }: Props) {
     );
   }
 
+  const vietqrConfig = vietqrService.getConfig();
   const isVietQR = order?.payment_method === 'vietqr' || order?.payment_method === 'bank_transfer';
+  const countdownMinutes = Math.floor(timeLeft / 60);
+  const countdownSeconds = timeLeft % 60;
+  const formattedCountdown = `${String(countdownMinutes).padStart(2, '0')}:${String(countdownSeconds).padStart(2, '0')}`;
+  const isOrderExpiredOrCancelled = isExpired || order?.status === 'cancelled';
+  const isUrgentCountdown = timeLeft > 0 && timeLeft <= 120;
   const qrUrl = order
     ? vietqrService.generateQRUrl({
         amount: order.total_amount,
@@ -199,6 +286,33 @@ export function OrderSuccessPage({ orderId, onNavigate }: Props) {
         template: 'compact2',
       })
     : '';
+
+  const getOrderStatusBadge = (currentOrder: Order) => {
+    const st = currentOrder.status;
+    const isPaid = currentOrder.payment_status === 'paid' || currentOrder.payment_status === 'completed';
+    if (st === 'cancelled') {
+      return { label: 'Đã hủy', cls: 'bg-rose-100/80 dark:bg-rose-900/50 text-rose-800 dark:text-rose-300' };
+    }
+    if (st === 'refund_pending' || currentOrder.payment_status === 'refund_pending') {
+      return { label: 'Chờ hoàn tiền', cls: 'bg-amber-100/80 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300' };
+    }
+    if (st === 'returned') {
+      return { label: 'Đã hoàn hàng', cls: 'bg-orange-100/80 dark:bg-orange-900/50 text-orange-800 dark:text-orange-300' };
+    }
+    if (st === 'delivered' || st === 'completed') {
+      return { label: 'Đã giao thành công', cls: 'bg-emerald-100/80 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300' };
+    }
+    if (st === 'shipping') {
+      return { label: 'Đang giao hàng', cls: 'bg-blue-100/80 dark:bg-blue-900/50 text-blue-800 dark:text-blue-300' };
+    }
+    if (st === 'processing') {
+      return { label: 'Đang chuẩn bị hàng', cls: 'bg-amber-100/80 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300' };
+    }
+    if ((isVietQR || currentOrder.payment_method === 'momo') && !isPaid) {
+      return { label: 'Chờ xác nhận thanh toán', cls: 'bg-amber-100/80 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300' };
+    }
+    return { label: 'Chờ xác nhận', cls: 'bg-amber-100/80 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300' };
+  };
 
   // Generate authentic MoMo transaction ID for receipt display
   const momoTxnId =
@@ -336,109 +450,210 @@ export function OrderSuccessPage({ orderId, onNavigate }: Props) {
 
       {/* VietQR Pending Card (Chỉ hiển thị nếu là VietQR và chưa thanh toán) */}
       {isVietQR && !paymentConfirmed && order && (
-        <div className="bg-white dark:bg-ink-900 rounded-3xl border-2 border-accent-500/40 p-5 sm:p-7 shadow-lg space-y-5 animate-scale-up">
+        <div
+          className={`bg-white dark:bg-ink-900 rounded-3xl border-2 p-5 sm:p-7 shadow-lg space-y-5 animate-scale-up ${
+            isOrderExpiredOrCancelled
+              ? 'border-rose-400/70 dark:border-rose-700/80'
+              : 'border-accent-500/40'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-cream-100 dark:border-ink-800 pb-4">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-2xl bg-accent-50 dark:bg-accent-950/60 text-accent-600 flex items-center justify-center border border-accent-200 dark:border-accent-800">
-                <QrCode size={22} />
+              <div
+                className={`w-10 h-10 rounded-2xl flex items-center justify-center border ${
+                  isOrderExpiredOrCancelled
+                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 border-rose-200 dark:border-rose-800'
+                    : 'bg-accent-50 dark:bg-accent-950/60 text-accent-600 border-accent-200 dark:border-accent-800'
+                }`}
+              >
+                {isOrderExpiredOrCancelled ? <AlertTriangle size={22} /> : <QrCode size={22} />}
               </div>
               <div>
                 <h3 className="font-display font-bold text-base text-ink-900 dark:text-cream-100">
-                  Thanh toán Chuyển khoản VietQR
+                  {isOrderExpiredOrCancelled
+                    ? 'Phiên thanh toán VietQR đã hết hạn'
+                    : 'Thanh toán Chuyển khoản VietQR'}
                 </h3>
                 <p className="text-[11px] text-ink-500 dark:text-cream-400">
-                  Quét mã bằng App ngân hàng bất kỳ để chuyển tiền nhanh Napas 24/7
+                  {isOrderExpiredOrCancelled
+                    ? 'Đơn hàng đã quá hạn giữ chỗ 15 phút và tồn kho đã được giải phóng'
+                    : 'Quét mã bằng App ngân hàng bất kỳ để chuyển tiền nhanh Napas 24/7'}
                 </p>
               </div>
             </div>
 
-            <span className="px-3 py-1 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-full text-xs font-bold flex items-center gap-1">
-              <Clock size={13} className="text-amber-500 animate-pulse" />
-              <span>Chờ thanh toán</span>
+            <span
+              className={`px-3 py-1 border rounded-full text-xs font-bold flex items-center gap-1.5 font-mono ${
+                isOrderExpiredOrCancelled || isUrgentCountdown
+                  ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                  : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+              }`}
+            >
+              <Clock
+                size={13}
+                className={
+                  isOrderExpiredOrCancelled || isUrgentCountdown
+                    ? 'text-rose-500'
+                    : 'text-amber-500 animate-pulse'
+                }
+              />
+              <span>
+                {isOrderExpiredOrCancelled
+                  ? 'Hết hạn (00:00)'
+                  : `Giữ hàng: ${formattedCountdown}`}
+              </span>
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
-            {/* QR Image */}
-            <div className="sm:col-span-5 flex flex-col items-center justify-center text-center space-y-2 bg-cream-50/70 dark:bg-ink-800/60 p-4 rounded-2xl border border-cream-200 dark:border-ink-700">
-              <div className="bg-white p-2 rounded-xl shadow-xs border border-cream-200">
-                <img src={qrUrl} alt="VietQR" className="w-44 h-44 object-contain rounded-lg" />
+          {isOrderExpiredOrCancelled ? (
+            <div className="p-4 sm:p-5 rounded-2xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/80 space-y-3 text-xs">
+              <p className="text-rose-800 dark:text-rose-200 leading-relaxed font-medium">
+                Đơn hàng <strong>#{order.order_code || order.id}</strong> đã vượt quá thời gian giữ tồn kho 15 phút mà chưa ghi nhận thanh toán. Hệ thống đã tự động hủy đơn để giải phóng tồn kho. Nếu bạn đã chuyển khoản trước thời điểm hết hạn, vui lòng nhấn nút kiểm tra lại hoặc liên hệ Hotline để được hỗ trợ đối soát ngay.
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const refreshed = await api.getOrder(order.id, true);
+                      setOrder(refreshed);
+                      if (refreshed.payment_status === 'paid' || refreshed.payment_status === 'completed') {
+                        setPaymentConfirmed(true);
+                        setIsExpired(false);
+                        toast.success('Đơn hàng đã được xác nhận thanh toán!');
+                      } else {
+                        toast.info('Trạng thái đơn hiện tại: ' + getOrderStatusBadge(refreshed).label);
+                      }
+                    } catch {
+                      toast.error('Không thể tải lại trạng thái đơn hàng.');
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white dark:bg-ink-800 border border-rose-200 dark:border-rose-700 text-rose-700 dark:text-rose-300 font-bold hover:bg-rose-100/60 transition-colors cursor-pointer"
+                >
+                  Tải lại trạng thái đơn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate({ name: 'catalog' })}
+                  className="px-4 py-2 rounded-xl bg-accent-500 hover:bg-accent-600 text-white font-bold transition-colors cursor-pointer"
+                >
+                  Đặt đơn hàng mới
+                </button>
               </div>
-              <a
-                href={qrUrl}
-                target="_blank"
-                rel="noreferrer"
-                download={`VietQR-${order.order_code}.png`}
-                className="inline-flex items-center gap-1 text-[11px] text-accent-600 hover:underline font-bold"
-              >
-                <Download size={13} />
-                <span>Tải ảnh QR</span>
-              </a>
             </div>
-
-            {/* Bank Info */}
-            <div className="sm:col-span-7 space-y-2.5 text-xs">
-              <div className="p-2.5 bg-cream-50/60 dark:bg-ink-800/50 rounded-xl border border-cream-200 dark:border-ink-700">
-                <span className="text-ink-400 text-[10px] block">Ngân hàng thụ hưởng:</span>
-                <span className="font-bold text-ink-900 dark:text-cream-100 text-xs">
-                  {VIETQR_CONFIG.bankFullName}
+          ) : (
+            <>
+              <div
+                className={`px-3.5 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  isUrgentCountdown
+                    ? 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                    : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/80 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <span>
+                  Vui lòng hoàn tất chuyển khoản trong vòng <strong className="font-mono">{formattedCountdown}</strong> để giữ tồn kho cho đơn hàng này.
+                </span>
+                <span className="font-mono font-bold">
+                  Số tiền: {formatCurrency(order.total_amount)}
                 </span>
               </div>
 
-              <div className="p-2.5 bg-cream-50/60 dark:bg-ink-800/50 rounded-xl border border-cream-200 dark:border-ink-700 flex items-center justify-between">
-                <div>
-                  <span className="text-ink-400 text-[10px] block">Số tài khoản:</span>
-                  <span className="font-mono font-bold text-sm text-accent-600">
-                    {VIETQR_CONFIG.accountNo}
-                  </span>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
+                {/* QR Image */}
+                <div className="sm:col-span-5 flex flex-col items-center justify-center text-center space-y-2 bg-cream-50/70 dark:bg-ink-800/60 p-4 rounded-2xl border border-cream-200 dark:border-ink-700">
+                  <div className="bg-white p-2 rounded-xl shadow-xs border border-cream-200">
+                    <img src={qrUrl} alt="VietQR" className="w-44 h-44 object-contain rounded-lg" />
+                  </div>
+                  <a
+                    href={qrUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    download={`VietQR-${order.order_code}.png`}
+                    className="inline-flex items-center gap-1 text-[11px] text-accent-600 hover:underline font-bold"
+                  >
+                    <Download size={13} />
+                    <span>Tải ảnh QR</span>
+                  </a>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopy('stk', VIETQR_CONFIG.accountNo)}
-                  className="px-2.5 py-1 bg-white dark:bg-ink-700 text-accent-700 dark:text-accent-300 rounded-lg border border-cream-200 dark:border-ink-600 text-[11px] font-bold cursor-pointer"
-                >
-                  {copiedField === 'stk' ? 'Đã chép' : 'Sao chép'}
-                </button>
-              </div>
 
-              <div className="p-2.5 bg-accent-50/70 dark:bg-accent-950/40 rounded-xl border border-accent-200/80 dark:border-accent-800 flex items-center justify-between">
-                <div>
-                  <span className="text-accent-700 dark:text-accent-400 text-[10px] font-bold block">
-                    Nội dung chuyển khoản (bắt buộc):
-                  </span>
-                  <span className="font-mono font-bold text-xs text-accent-700 dark:text-accent-300">
-                    {order.order_code || order.id}
-                  </span>
+                {/* Bank Info */}
+                <div className="sm:col-span-7 space-y-2.5 text-xs">
+                  <div className="p-2.5 bg-cream-50/60 dark:bg-ink-800/50 rounded-xl border border-cream-200 dark:border-ink-700">
+                    <span className="text-ink-400 text-[10px] block">Ngân hàng thụ hưởng:</span>
+                    <span className="font-bold text-ink-900 dark:text-cream-100 text-xs">
+                      {vietqrConfig.bankFullName}
+                    </span>
+                    <span className="text-ink-500 dark:text-ink-400 text-[11px] block mt-0.5">
+                      Chủ TK: <strong className="uppercase">{vietqrConfig.accountName}</strong>
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 bg-cream-50/60 dark:bg-ink-800/50 rounded-xl border border-cream-200 dark:border-ink-700 flex items-center justify-between">
+                    <div>
+                      <span className="text-ink-400 text-[10px] block">Số tài khoản:</span>
+                      <span className="font-mono font-bold text-sm text-accent-600">
+                        {vietqrConfig.accountNo}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('stk', vietqrConfig.accountNo)}
+                      className="px-2.5 py-1 bg-white dark:bg-ink-700 text-accent-700 dark:text-accent-300 rounded-lg border border-cream-200 dark:border-ink-600 text-[11px] font-bold cursor-pointer"
+                    >
+                      {copiedField === 'stk' ? 'Đã chép' : 'Sao chép'}
+                    </button>
+                  </div>
+
+                  <div className="p-2.5 bg-accent-50/70 dark:bg-accent-950/40 rounded-xl border border-accent-200/80 dark:border-accent-800 flex items-center justify-between">
+                    <div>
+                      <span className="text-accent-700 dark:text-accent-400 text-[10px] font-bold block">
+                        Nội dung chuyển khoản (bắt buộc):
+                      </span>
+                      <span className="font-mono font-bold text-xs text-accent-700 dark:text-accent-300">
+                        {order.order_code || order.id}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('memo', order.order_code || order.id)}
+                      className="px-2.5 py-1 bg-white dark:bg-ink-700 text-accent-700 dark:text-accent-300 rounded-lg border border-accent-200 dark:border-ink-600 text-[11px] font-bold cursor-pointer"
+                    >
+                      {copiedField === 'memo' ? 'Đã chép' : 'Sao chép'}
+                    </button>
+                  </div>
+
+                  {transferNotified && (
+                    <div className="p-2.5 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-800 dark:text-blue-200 leading-relaxed">
+                      Đã ghi nhận thông báo chuyển khoản của bạn. Đơn hàng đang chờ hệ thống hoặc Quản trị viên đối soát xác nhận thanh toán.
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleConfirmPaid}
+                    disabled={confirmingPayment}
+                    className="w-full mt-2 py-3 bg-[#00875a] hover:bg-[#00704a] text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50"
+                  >
+                    {confirmingPayment ? (
+                      <>
+                        <Loader2 size={15} className="animate-spin" />
+                        <span>Đang kiểm tra trạng thái thanh toán...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 size={16} />
+                        <span>
+                          {transferNotified
+                            ? 'Kiểm tra lại trạng thái thanh toán'
+                            : 'Tôi đã chuyển khoản — Gửi thông báo đối soát'}
+                        </span>
+                      </>
+                    )}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopy('memo', order.order_code || order.id)}
-                  className="px-2.5 py-1 bg-white dark:bg-ink-700 text-accent-700 dark:text-accent-300 rounded-lg border border-accent-200 dark:border-ink-600 text-[11px] font-bold cursor-pointer"
-                >
-                  {copiedField === 'memo' ? 'Đã chép' : 'Sao chép'}
-                </button>
               </div>
-
-              <button
-                type="button"
-                onClick={handleConfirmPaid}
-                disabled={confirmingPayment}
-                className="w-full mt-2 py-3 bg-[#00875a] hover:bg-[#00704a] text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50"
-              >
-                {confirmingPayment ? (
-                  <>
-                    <Loader2 size={15} className="animate-spin" />
-                    <span>Đang xác thực giao dịch...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 size={16} />
-                    <span>Tôi đã chuyển khoản thành công</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
+            </>
+          )}
         </div>
       )}
 
@@ -458,24 +673,29 @@ export function OrderSuccessPage({ orderId, onNavigate }: Props) {
           </div>
 
           {/* Row 1: Phương thức thanh toán */}
-          <div className="flex justify-between items-center py-1 text-xs sm:text-sm">
+          <div className="flex justify-between items-center py-1 text-xs sm:text-sm gap-3">
             <span className="text-ink-500 dark:text-cream-400">Phương thức thanh toán:</span>
             <span className="font-bold text-ink-900 dark:text-cream-100 text-right">
               {order.payment_method === 'momo'
-                ? 'Cổng thanh toán Trực tuyến (MoMo / VietQR Hosted)'
+                ? 'Ví điện tử MoMo'
                 : isVietQR
-                  ? 'Cổng thanh toán Trực tuyến (VietQR Hosted / MBBank)'
+                  ? `Chuyển khoản VietQR (${vietqrConfig.bankName})`
                   : 'Thanh toán khi nhận hàng (COD)'}
             </span>
           </div>
 
           {/* Row 2: Trạng thái đơn hàng */}
-          <div className="flex justify-between items-center py-1 text-xs sm:text-sm">
-            <span className="text-ink-500 dark:text-cream-400">Trạng thái đơn hàng:</span>
-            <span className="px-3 py-1 bg-amber-100/80 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 rounded-full text-xs font-bold">
-              Đang chuẩn bị hàng
-            </span>
-          </div>
+          {(() => {
+            const badge = getOrderStatusBadge(order);
+            return (
+              <div className="flex justify-between items-center py-1 text-xs sm:text-sm gap-3">
+                <span className="text-ink-500 dark:text-cream-400">Trạng thái đơn hàng:</span>
+                <span className={`px-3 py-1 rounded-full text-xs font-bold ${badge.cls}`}>
+                  {badge.label}
+                </span>
+              </div>
+            );
+          })()}
 
           {/* Callout 1 (green): Thông báo hệ thống vận chuyển GHN */}
           <div className="bg-[#e6f7ef]/80 dark:bg-emerald-950/40 border border-[#b2e7cf] dark:border-emerald-800/80 text-[#006644] dark:text-emerald-300 rounded-2xl p-4 flex items-start gap-3 text-xs shadow-2xs">

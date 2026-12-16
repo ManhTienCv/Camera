@@ -170,8 +170,48 @@ class ReviewController extends Controller
             'rating' => 'required|integer|min:1|max:5',
             'comment' => 'required|string|min:5|max:2000',
             'variant' => 'nullable|string|max:255',
-            'images' => 'nullable|array',
-            'images.*' => 'string',
+            'images' => 'nullable|array|max:5',
+            'images.*' => [
+                'required',
+                'string',
+                function (string $attribute, mixed $value, \Closure $fail) {
+                    $img = trim((string) $value);
+                    if ($img === '') {
+                        $fail('Đường dẫn hình ảnh đánh giá không hợp lệ.');
+                        return;
+                    }
+
+                    // 1. Chặn tuyệt đối các scheme nguy hiểm (javascript:, vbscript:, data:text/html, data:image/svg+xml...)
+                    if (preg_match('/^(?:javascript|vbscript|file):/i', $img)) {
+                        $fail('Định dạng đường dẫn hình ảnh không được phép.');
+                        return;
+                    }
+
+                    // 2. Cho phép URL http/https hợp lệ
+                    if (preg_match('/^https?:\/\//i', $img)) {
+                        if (strlen($img) > 2048 || filter_var($img, FILTER_VALIDATE_URL) === false) {
+                            $fail('URL hình ảnh đánh giá không hợp lệ.');
+                        }
+                        return;
+                    }
+
+                    // 3. Cho phép đường dẫn nội bộ an toàn /uploads/ hoặc /storage/ với đuôi ảnh hợp lệ
+                    if (preg_match('/^\/(?:uploads|storage)\/[A-Za-z0-9_\/.-]+\.(?:jpe?g|png|webp|gif)$/i', $img) && !str_contains($img, '..')) {
+                        return;
+                    }
+
+                    // 4. Cho phép ảnh tải lên dạng base64 raster hợp lệ (chặn svg+xml/html, tối đa 2MB)
+                    if (preg_match('/^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+\/=\r\n]+)$/', $img, $matches)) {
+                        $decoded = base64_decode($matches[2], true);
+                        if ($decoded === false || strlen($decoded) > 2 * 1024 * 1024 || @getimagesizefromstring($decoded) === false) {
+                            $fail('Ảnh tải lên không hợp lệ hoặc vượt quá dung lượng tối đa 2MB.');
+                        }
+                        return;
+                    }
+
+                    $fail('Hình ảnh đánh giá chỉ chấp nhận URL http/https hoặc ảnh định dạng JPG/PNG/WEBP/GIF tối đa 2MB.');
+                },
+            ],
         ]);
 
         // 1. Kiểm tra xem người dùng đã từng mua sản phẩm này trong đơn hàng đã giao thành công hay chưa
@@ -183,6 +223,10 @@ class ReviewController extends Controller
                 })
                 ->where(function ($q) use ($orderIdInput) {
                     $q->where('id', $orderIdInput)->orWhere('order_code', $orderIdInput);
+                })
+                ->whereIn('order_status', ['delivered', 'completed'])
+                ->whereHas('items', function ($q) use ($product) {
+                    $q->where('product_id', $product->id);
                 })
                 ->first();
         }

@@ -76,6 +76,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
   });
 
   const [visitedTabs, setVisitedTabs] = useState<Set<AdminTab>>(() => new Set([activeTab]));
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   useEffect(() => {
     setVisitedTabs((prev) => {
@@ -88,6 +89,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
 
   const handleTabChange = (tab: AdminTab) => {
     setActiveTab(tab);
+    setMobileSidebarOpen(false);
     setVisitedTabs((prev) => {
       if (prev.has(tab)) return prev;
       const next = new Set(prev);
@@ -204,7 +206,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
     setLoading(true);
     try {
       const [prods, cats, ords] = await Promise.all([
-        api.getProducts({ sort: 'newest' }),
+        api.getProducts({ sort: 'newest', include_inactive: true, refresh: true }),
         api.getCategories(),
         api.getAdminOrders().catch((err: any) => {
           if (err?.isUnauthorized || err?.status === 401) {
@@ -282,8 +284,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
     }
   };
 
-  const handleAdminLogout = () => {
-    api.adminLogout();
+  const handleAdminLogout = async () => {
+    await api.adminLogout();
     setAdminUser(null);
     toast.info('Đã đăng xuất khỏi Bảng điều khiển Quản trị.');
     onNavigate({ name: 'home' });
@@ -566,8 +568,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
   // VIEW 2: FULL ADMIN DASHBOARD (Fixed Full-Height Sticky Navbar)
   // -------------------------------------------------------------
   return (
-    <div className="h-screen w-full overflow-hidden flex flex-col md:flex-row bg-cream-100 dark:bg-ink-950 text-ink-900 dark:text-cream-100 antialiased transition-colors duration-200">
-      {/* FIXED FULL-HEIGHT SIDEBAR */}
+    <div className="h-screen w-full overflow-hidden flex bg-cream-100 dark:bg-ink-950 text-ink-900 dark:text-cream-100 antialiased transition-colors duration-200">
+      {/* RESPONSIVE SIDEBAR: Slide-over Drawer on Mobile (< md), Sticky Column on Desktop (>= md) */}
       <AdminSidebar
         activeTab={activeTab}
         setActiveTab={handleTabChange}
@@ -576,10 +578,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
         orderCount={orders.filter((o) => o.status === 'pending' || o.status === 'processing').length}
         chatUnreadCount={chatUnreadCount}
         onLogout={() => setShowLogoutConfirm(true)}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
       />
 
-      {/* RIGHT CONTENT AREA: Independently Scrollable */}
-      <div ref={contentAreaRef} className="flex-1 flex flex-col h-screen min-w-0 overflow-y-auto overflow-x-hidden scrollbar-none bg-cream-100 dark:bg-ink-950 admin-content-area">
+      {/* RIGHT CONTENT AREA: Independently Scrollable, Full Width on Mobile */}
+      <div ref={contentAreaRef} className="flex-1 flex flex-col h-screen w-full min-w-0 overflow-y-auto overflow-x-hidden scrollbar-none bg-cream-100 dark:bg-ink-950 admin-content-area">
         <AdminHeader
           onNavigate={onNavigate}
           adminUser={adminUser}
@@ -589,9 +593,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
           orders={orders}
           products={products}
           chatUnreadCount={chatUnreadCount}
+          onOpenMobileMenu={() => setMobileSidebarOpen(true)}
         />
 
-        <main className="p-6 sm:p-8 max-w-7xl mx-auto w-full flex-1">
+        <main className="p-4 sm:p-6 md:p-8 max-w-7xl mx-auto w-full flex-1 min-w-0">
           {visitedTabs.has('dashboard') && (
             <div className={activeTab === 'dashboard' ? 'block' : 'hidden'}>
               <AdminErrorBoundary tabName="Bảng điều khiển">
@@ -602,6 +607,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
                   onOpenAddProduct={handleOpenAddProduct}
                   onOpenAddCategory={handleOpenAddCategory}
                   onNavigate={onNavigate}
+                  onRefresh={loadData}
                 />
               </AdminErrorBoundary>
             </div>

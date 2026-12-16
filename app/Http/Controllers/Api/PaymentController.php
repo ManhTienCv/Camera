@@ -340,10 +340,50 @@ class PaymentController extends Controller
     }
 
     /**
+     * Trích xuất webhook secret từ header (hỗ trợ X-Webhook-Secret, Authorization Bearer / Apikey)
+     */
+    protected function extractWebhookSecret(Request $request): string
+    {
+        $headerSecret = trim((string) $request->header('X-Webhook-Secret', ''));
+        if ($headerSecret !== '') {
+            return $headerSecret;
+        }
+
+        $authHeader = trim((string) $request->header('Authorization', ''));
+        if ($authHeader !== '') {
+            if (preg_match('/^(?:Bearer|Apikey)\s+(.+)$/i', $authHeader, $matches)) {
+                return trim($matches[1]);
+            }
+            return $authHeader;
+        }
+
+        return '';
+    }
+
+    /**
      * 5. Webhook tiếp nhận thanh toán tự động VietQR (Tương thích Casso / SePay / VietQR Bank IPN)
+     * Bắt buộc fail-closed: từ chối nếu VIETQR_WEBHOOK_SECRET chưa cấu hình hoặc không khớp.
      */
     public function handleVietqrWebhook(Request $request)
     {
+        $expectedSecret = (string) config('services.vietqr.webhook_secret', '');
+        if ($expectedSecret === '') {
+            Log::error('VietQR Webhook rejected: VIETQR_WEBHOOK_SECRET is not configured.');
+            return response()->json([
+                'success' => false,
+                'message' => 'Webhook secret chưa được cấu hình.',
+            ], 401);
+        }
+
+        $providedSecret = $this->extractWebhookSecret($request);
+        if ($providedSecret === '' || !hash_equals($expectedSecret, $providedSecret)) {
+            Log::warning('VietQR Webhook rejected: invalid webhook secret.', ['ip' => $request->ip()]);
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid webhook signature/secret.',
+            ], 403);
+        }
+
         Log::info('VietQR Webhook Received:', $request->all());
 
         // Hỗ trợ cả mảng các giao dịch (chuẩn Casso) và bản ghi đơn lẻ (chuẩn SePay / custom IPN)
@@ -357,7 +397,7 @@ class PaymentController extends Controller
             }
 
             // 1. Phân tích nội dung chuyển khoản và số tiền giao dịch
-            $content = $tx['content'] ?? $tx['description'] ?? $tx['memo'] ?? '';
+            $content = (string) ($tx['content'] ?? $tx['description'] ?? $tx['memo'] ?? '');
             $amount = (float) ($tx['transferAmount'] ?? $tx['amount'] ?? 0);
             $refCode = (string) ($tx['referenceCode'] ?? $tx['tid'] ?? $tx['id'] ?? ('VQR_' . time()));
 
@@ -365,62 +405,81 @@ class PaymentController extends Controller
                 continue;
             }
 
-            // 2. Tìm mã đơn hàng từ nội dung: CAMERAHUB-{MÃ} hoặc ORD-{MÃ} hoặc ID số
+            // 2. Tìm mã đơn hàng từ nội dung: CAM-{MÃ} (khớp vietqr.service.ts), CAMERAHUB-{MÃ} hoặc ORD-{MÃ}
             $matchedOrderCode = null;
-            if (preg_match('/CAMERAHUB[-\s_]?([A-Za-z0-9_-]+)/i', $content, $matches)) {
+            if (preg_match('/(CAM-[A-Z0-9]+)/i', $content, $matches)) {
+                $matchedOrderCode = strtoupper(trim($matches[1]));
+            } elseif (preg_match('/CAMERAHUB[-\s_]?([A-Za-z0-9_-]+)/i', $content, $matches)) {
                 $matchedOrderCode = trim($matches[1]);
             } elseif (preg_match('/ORD[-\s_]?([A-Za-z0-9_-]+)/i', $content, $matches)) {
                 $matchedOrderCode = trim($matches[1]);
             }
 
-            // Tìm đơn hàng theo id hoặc order_code
-            $order = null;
-            if ($matchedOrderCode) {
+            if (!$matchedOrderCode) {
+                Log::warning("VietQR Webhook: Không nhận diện được mã đơn từ nội dung: {$content}");
+                continue;
+            }
+
+            // 3. Khóa dòng Order trong DB::transaction với lockForUpdate() để đảm bảo idempotent & chống race condition
+            $txOutcome = DB::transaction(function () use ($matchedOrderCode, $amount, $refCode, $tx, $content) {
                 $order = Order::where('order_code', $matchedOrderCode)
                     ->orWhere('id', $matchedOrderCode)
+                    ->lockForUpdate()
                     ->first();
-            }
 
-            if (!$order) {
-                Log::warning("VietQR Webhook: Không tìm thấy đơn hàng cho nội dung chuyển khoản: {$content}");
-                continue;
-            }
+                if (!$order) {
+                    Log::warning("VietQR Webhook: Không tìm thấy đơn hàng cho nội dung chuyển khoản: {$content}");
+                    return ['status' => 'not_found'];
+                }
 
-            // 3. Idempotency Check: Nếu đơn hàng đã hoàn tất thanh toán trước đó
-            if (in_array($order->payment_status, ['paid', 'completed'])) {
-                Log::info("VietQR Webhook Idempotent: Đơn #{$order->id} ({$order->order_code}) đã được ghi nhận thanh toán trước đó.");
-                $results[] = [
-                    'order_id' => $order->id,
-                    'status' => 'already_paid',
-                ];
-                continue;
-            }
+                // Chặn webhook cập nhật các đơn đã hủy, đã hoàn hàng hoặc đã/đang hoàn tiền
+                if (
+                    in_array($order->order_status, ['cancelled', 'returned', 'refund_pending'], true) ||
+                    in_array($order->payment_status, ['refunded', 'refund_pending'], true)
+                ) {
+                    Log::warning("VietQR Webhook skipped terminal order #{$order->id} ({$order->order_status}/{$order->payment_status})");
+                    return [
+                        'status' => 'rejected_terminal_state',
+                        'order_id' => $order->id,
+                        'order_code' => $order->order_code,
+                    ];
+                }
 
-            // 4. Kiểm tra số tiền nhận được so với tổng tiền đơn hàng
-            $expectedAmount = (float) $order->total_amount;
-            if ($amount < $expectedAmount) {
-                Log::warning("VietQR Webhook: Số tiền nhận ({$amount}) thấp hơn tổng giá trị đơn ({$expectedAmount}) cho đơn #{$order->id}");
-                $order->payment_status = 'partial_payment';
-                $order->notes = ($order->notes ? $order->notes . ' | ' : '') . "VietQR nhận thiếu: {$amount}/{$expectedAmount} VND (Ref: {$refCode})";
-                $order->save();
+                // Idempotency Check: Nếu đơn hàng đã hoàn tất thanh toán trước đó
+                if (in_array($order->payment_status, ['paid', 'completed'], true)) {
+                    Log::info("VietQR Webhook Idempotent: Đơn #{$order->id} ({$order->order_code}) đã được ghi nhận thanh toán trước đó.");
+                    return [
+                        'status' => 'already_paid',
+                        'order_id' => $order->id,
+                    ];
+                }
 
-                PaymentTransaction::create([
-                    'order_id' => $order->id,
-                    'gateway' => 'vietqr',
-                    'transaction_id' => $refCode,
-                    'amount' => $amount,
-                    'status' => 'pending',
-                    'result_code' => 1,
-                    'message' => "Chuyển khoản thiếu: {$amount} / {$expectedAmount} VND",
-                    'response_payload' => $tx,
-                ]);
+                // Kiểm tra số tiền nhận được so với tổng tiền đơn hàng
+                $expectedAmount = (float) $order->total_amount;
+                if ($amount < $expectedAmount) {
+                    Log::warning("VietQR Webhook: Số tiền nhận ({$amount}) thấp hơn tổng giá trị đơn ({$expectedAmount}) cho đơn #{$order->id}");
+                    $order->payment_status = 'partial_payment';
+                    $order->notes = ($order->notes ? $order->notes . ' | ' : '') . "VietQR nhận thiếu: {$amount}/{$expectedAmount} VND (Ref: {$refCode})";
+                    $order->save();
 
-                continue;
-            }
+                    PaymentTransaction::create([
+                        'order_id' => $order->id,
+                        'gateway' => 'vietqr',
+                        'transaction_id' => $refCode,
+                        'amount' => $amount,
+                        'status' => 'pending',
+                        'result_code' => 1,
+                        'message' => "Chuyển khoản thiếu: {$amount} / {$expectedAmount} VND",
+                        'response_payload' => $tx,
+                    ]);
 
-            // 5. Cập nhật thanh toán thành công
-            DB::beginTransaction();
-            try {
+                    return [
+                        'status' => 'partial_payment',
+                        'order_id' => $order->id,
+                    ];
+                }
+
+                // Cập nhật thanh toán thành công
                 $order->payment_method = 'vietqr';
                 $order->payment_status = 'paid';
                 if ($order->order_status === 'pending') {
@@ -431,6 +490,7 @@ class PaymentController extends Controller
                 PaymentTransaction::create([
                     'order_id' => $order->id,
                     'gateway' => 'vietqr',
+                    'gateway_order_id' => $order->order_code ?: (string) $order->id,
                     'transaction_id' => $refCode,
                     'amount' => $amount,
                     'status' => 'completed',
@@ -440,32 +500,45 @@ class PaymentController extends Controller
                     'response_payload' => $tx,
                 ]);
 
-                DB::commit();
-                $processedCount++;
-                $results[] = [
+                return [
+                    'status' => 'success',
                     'order_id' => $order->id,
                     'order_code' => $order->order_code,
+                    'newly_paid' => true,
+                ];
+            });
+
+            if (($txOutcome['status'] ?? '') === 'not_found') {
+                continue;
+            }
+
+            if (!empty($txOutcome['newly_paid'])) {
+                $processedCount++;
+                $results[] = [
+                    'order_id' => $txOutcome['order_id'],
+                    'order_code' => $txOutcome['order_code'],
                     'status' => 'success',
                 ];
 
-                // 6. Tự động khởi tạo vận đơn GHN & Gửi Email thông báo
-                $freshOrder = $order->fresh(['items.product']);
-                try {
-                    if (empty($freshOrder->tracking_code)) {
-                        GHNService::createShippingOrder($freshOrder);
+                // Side effects (GHN & Email) chạy NGOÀI DB::transaction sau khi commit
+                $freshOrder = Order::with(['items.product'])->find($txOutcome['order_id']);
+                if ($freshOrder) {
+                    try {
+                        if (empty($freshOrder->tracking_code)) {
+                            GHNService::createShippingOrder($freshOrder);
+                        }
+                    } catch (\Throwable $e) {
+                        Log::error('Auto GHN create after VietQR webhook error: ' . $e->getMessage());
                     }
-                } catch (\Throwable $e) {
-                    Log::error('Auto GHN create after VietQR webhook error: ' . $e->getMessage());
-                }
 
-                try {
-                    EmailService::sendPaymentSuccessNotification($freshOrder);
-                } catch (\Throwable $e) {
-                    Log::error('Send payment success email on VietQR webhook error: ' . $e->getMessage());
+                    try {
+                        EmailService::sendPaymentSuccessNotification($freshOrder);
+                    } catch (\Throwable $e) {
+                        Log::error('Send payment success email on VietQR webhook error: ' . $e->getMessage());
+                    }
                 }
-            } catch (\Throwable $e) {
-                DB::rollBack();
-                Log::error('VietQR Webhook database error: ' . $e->getMessage());
+            } else {
+                $results[] = $txOutcome;
             }
         }
 
@@ -497,10 +570,17 @@ class PaymentController extends Controller
 
     /**
      * 7. Giả lập thanh toán MoMo nội bộ (In-App MoMo Gateway Simulation)
-     * Khắc phục triệt để khi máy chủ sandbox của bên thứ ba (test-payment.momo.vn) bị lỗi 504 Gateway Time-out
+     * Khóa cứng trên môi trường Production (HTTP 403) để chống vượt mặt thanh toán.
      */
     public function simulateMomoPayment(Request $request)
     {
+        if (app()->isProduction()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Chức năng giả lập thanh toán MoMo đã bị vô hiệu hóa trên môi trường Production.',
+            ], 403);
+        }
+
         $request->validate([
             'order_id' => 'required',
             'payment_type' => 'nullable|string', // qr, atm, intl
@@ -509,26 +589,33 @@ class PaymentController extends Controller
             'card_holder' => 'nullable|string',
         ]);
 
-        $order = Order::with('items')->where('id', $request->order_id)
-            ->orWhere('order_code', $request->order_id)
-            ->firstOrFail();
+        $txResult = DB::transaction(function () use ($request) {
+            $order = Order::with('items')->where('id', $request->order_id)
+                ->orWhere('order_code', $request->order_id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        if ($order->order_status === 'cancelled') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Không thể thanh toán cho đơn hàng đã bị hủy.',
-            ], 422);
-        }
+            if (in_array($order->order_status, ['cancelled', 'returned', 'refund_pending'], true)) {
+                return [
+                    'http_status' => 422,
+                    'payload' => [
+                        'success' => false,
+                        'message' => 'Không thể thanh toán cho đơn hàng đã bị hủy hoặc hoàn trả.',
+                    ],
+                ];
+            }
 
-        if (in_array($order->payment_status, ['paid', 'completed'], true)) {
-            return response()->json([
-                'success' => true,
-                'message' => 'Đơn hàng này đã được xác nhận thanh toán trước đó.',
-                'order' => $order,
-            ]);
-        }
+            if (in_array($order->payment_status, ['paid', 'completed'], true)) {
+                return [
+                    'http_status' => 200,
+                    'payload' => [
+                        'success' => true,
+                        'message' => 'Đơn hàng này đã được xác nhận thanh toán trước đó.',
+                        'order' => $order,
+                    ],
+                ];
+            }
 
-        return DB::transaction(function () use ($order, $request) {
             $paymentType = $request->input('payment_type', 'qr');
             $typeNames = [
                 'qr' => 'Ví MoMo (Quét mã QR)',
@@ -569,28 +656,35 @@ class PaymentController extends Controller
                 'paid_at' => now(),
             ]);
 
-            // Tự động khởi tạo vận đơn GHN nếu chưa có
-            $freshOrder = $order->fresh(['items.product']);
-            if (empty($freshOrder->tracking_code)) {
+            return [
+                'http_status' => 200,
+                'newly_paid_order_id' => $order->id,
+                'payload' => [
+                    'success' => true,
+                    'message' => 'Thanh toán MoMo thành công! Đơn hàng đã chuyển sang trạng thái đang vận chuyển.',
+                    'order' => $order->fresh('items'),
+                ],
+            ];
+        });
+
+        if (!empty($txResult['newly_paid_order_id'])) {
+            $freshOrder = Order::with(['items.product'])->find($txResult['newly_paid_order_id']);
+            if ($freshOrder) {
+                if (empty($freshOrder->tracking_code)) {
+                    try {
+                        GHNService::createShippingOrder($freshOrder);
+                    } catch (\Throwable $e) {
+                        Log::warning('Auto GHN create after Momo simulation warning: ' . $e->getMessage());
+                    }
+                }
                 try {
-                    GHNService::createShippingOrder($freshOrder);
+                    EmailService::sendPaymentSuccessNotification($freshOrder);
                 } catch (\Throwable $e) {
-                    Log::warning('Auto GHN create after Momo simulation warning: ' . $e->getMessage());
+                    Log::warning('Send payment success email on Momo simulation warning: ' . $e->getMessage());
                 }
             }
+        }
 
-            // Gửi email hóa đơn thanh toán
-            try {
-                EmailService::sendPaymentSuccessNotification($freshOrder);
-            } catch (\Throwable $e) {
-                Log::warning('Send payment success email on Momo simulation warning: ' . $e->getMessage());
-            }
-
-            return response()->json([
-                'success' => true,
-                'message' => "Thanh toán MoMo thành công! Đơn hàng đã chuyển sang trạng thái đang vận chuyển.",
-                'order' => $order->fresh('items'),
-            ]);
-        });
+        return response()->json($txResult['payload'], $txResult['http_status']);
     }
 }

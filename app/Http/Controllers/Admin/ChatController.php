@@ -13,24 +13,33 @@ use Illuminate\Support\Str;
 class ChatController extends Controller
 {
     /**
-     * Helper resolve current admin (session or bearer token or fallback to admin user)
+     * Helper resolve current authenticated admin (strict, no fallback)
      */
     protected function resolveAdmin(Request $request): User
     {
-        if (Auth::check() && Auth::user()->role === 'admin') {
-            return Auth::user();
+        $user = $request->user();
+
+        if (!$user && Auth::check()) {
+            $user = Auth::user();
         }
 
-        $authHeader = $request->header('Authorization');
-        if ($authHeader && Str::startsWith($authHeader, 'Bearer ')) {
-            $token = Str::substr($authHeader, 7);
-            $user = User::resolveByToken($token);
-            if ($user) return $user;
+        if (!$user) {
+            $authHeader = $request->header('Authorization');
+            if ($authHeader && Str::startsWith($authHeader, 'Bearer ')) {
+                $token = Str::substr($authHeader, 7);
+                $user = User::resolveByToken($token);
+            }
         }
 
-        // Fallback to default admin in database
-        $admin = User::where('role', 'admin')->first();
-        return $admin ?: User::first();
+        if (!$user) {
+            abort(401, 'Unauthorized: Vui lòng đăng nhập tài khoản Quản trị viên.');
+        }
+
+        if ($user->role !== 'admin') {
+            abort(403, 'Forbidden: Bạn không có quyền truy cập chức năng Quản trị viên.');
+        }
+
+        return $user;
     }
 
     /**

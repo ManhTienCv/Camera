@@ -188,19 +188,10 @@ export const MomoPaymentGatewayPage: React.FC<Props> = ({ orderId, onNavigate })
         toast.error(res?.message || 'Giao dịch không thành công. Vui lòng thử lại.');
       }
     } catch (err: any) {
-      console.warn('Simulation API fallback to confirmPayment:', err);
-      // Fallback safe call to confirmPayment
-      try {
-        await api.confirmPayment(order.id);
-        setIsSuccessModal(true);
-        toast.success('Thanh toán MoMo thành công!');
-        sessionStorage.removeItem(`momo_deadline_${orderId}`);
-        setTimeout(() => {
-          onNavigate({ name: 'order-success', orderId: order.id });
-        }, 1800);
-      } catch (fallbackErr) {
-        toast.error('Có lỗi xảy ra trong quá trình thanh toán.');
-      }
+      console.error('MoMo payment simulation failed:', err);
+      toast.error(
+        err?.message || 'Không thể hoàn tất thanh toán MoMo lúc này. Vui lòng sử dụng cổng MoMo chính thức hoặc VietQR.'
+      );
     } finally {
       setIsProcessing(false);
     }

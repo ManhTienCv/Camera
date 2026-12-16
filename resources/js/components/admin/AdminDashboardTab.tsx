@@ -41,9 +41,24 @@ interface AdminDashboardTabProps {
   onOpenAddProduct: () => void;
   onOpenAddCategory: () => void;
   onNavigate: (page: Page) => void;
+  onRefresh?: () => Promise<void> | void;
 }
 
 type PeriodFilter = 'today' | '7days' | 'month' | 'all';
+
+const isExcludedRevenueOrder = (o: Order): boolean => {
+  const status = (o.status || '').toLowerCase();
+  const payStatus = (o.payment_status || '').toLowerCase();
+  return (
+    status === 'cancelled' ||
+    status === 'returned' ||
+    status === 'return' ||
+    status === 'returning' ||
+    status === 'refund_pending' ||
+    payStatus === 'refunded' ||
+    payStatus === 'refund_pending'
+  );
+};
 
 export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
   products,
@@ -52,6 +67,7 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
   onOpenAddProduct,
   onOpenAddCategory,
   onNavigate,
+  onRefresh,
 }) => {
   const toast = useToast();
   const [period, setPeriod] = useState<PeriodFilter>('month');
@@ -78,12 +94,23 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
+      api.clearCache();
       window.dispatchEvent(new Event('camerahub_cache_cleared'));
-      setTimeout(() => {
-        setIsRefreshing(false);
-        toast.success('Đã cập nhật số liệu kinh doanh & vận hành mới nhất!');
-      }, 500);
+      await Promise.all([
+        Promise.resolve(onRefresh?.()),
+        api
+          .getAdminUsers()
+          .then((users) => {
+            if (Array.isArray(users)) {
+              setTotalCustomerCount(users.filter((u) => u.role !== 'admin').length);
+            }
+          })
+          .catch(() => undefined),
+      ]);
+      toast.success('Đã cập nhật số liệu kinh doanh & vận hành mới nhất!');
     } catch {
+      toast.error('Không thể làm mới dữ liệu lúc này. Vui lòng thử lại.');
+    } finally {
       setIsRefreshing(false);
     }
   };
@@ -97,14 +124,18 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
         o.status !== 'shipping' &&
         o.status !== 'delivered' &&
         o.status !== 'completed' &&
-        o.status !== 'cancelled'
+        !isExcludedRevenueOrder(o)
     );
     const shipping = orders.filter((o) => o.status === 'shipping');
     const actionRequired = orders.filter(
       (o) =>
         o.status === 'cancelled' ||
-        (o as any).refund_status === 'requested' ||
-        o.status === 'refunded'
+        o.status === 'refund_pending' ||
+        o.status === 'returned' ||
+        o.status === 'refunded' ||
+        o.payment_status === 'refund_pending' ||
+        o.payment_status === 'refunded' ||
+        (o as any).refund_status === 'requested'
     );
 
     return {
@@ -115,40 +146,90 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
     };
   }, [orders]);
 
-  // 2. PERIOD-BASED METRICS (Lọc số liệu theo chu kỳ)
-  const filteredOrders = useMemo(() => {
+  // 2. PERIOD-BASED METRICS (Lọc số liệu theo chu kỳ & kỳ liền trước thực tế)
+  const { filteredOrders, previousPeriodOrders } = useMemo(() => {
     const now = new Date();
     const todayStr = now.toISOString().slice(0, 10);
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    const yesterdayStr = yesterday.toISOString().slice(0, 10);
 
-    return orders.filter((o) => {
-      if (period === 'all') return true;
-      if (!o.created_at) return true;
+    const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+
+    const current: Order[] = [];
+    const previous: Order[] = [];
+
+    for (const o of orders) {
+      if (period === 'all') {
+        current.push(o);
+        continue;
+      }
+      if (!o.created_at) continue;
 
       const orderDate = new Date(o.created_at);
+      if (!Number.isFinite(orderDate.getTime())) continue;
+
       if (period === 'today') {
-        return o.created_at.slice(0, 10) === todayStr;
-      }
-      if (period === '7days') {
+        const dayKey = o.created_at.slice(0, 10);
+        if (dayKey === todayStr) current.push(o);
+        else if (dayKey === yesterdayStr) previous.push(o);
+      } else if (period === '7days') {
         const diffDays = (now.getTime() - orderDate.getTime()) / (1000 * 3600 * 24);
-        return diffDays <= 7;
+        if (diffDays >= 0 && diffDays <= 7) current.push(o);
+        else if (diffDays > 7 && diffDays <= 14) previous.push(o);
+      } else if (period === 'month') {
+        if (orderDate.getMonth() === now.getMonth() && orderDate.getFullYear() === now.getFullYear()) {
+          current.push(o);
+        } else if (
+          orderDate.getMonth() === prevMonthDate.getMonth() &&
+          orderDate.getFullYear() === prevMonthDate.getFullYear()
+        ) {
+          previous.push(o);
+        }
       }
-      if (period === 'month') {
-        return (
-          orderDate.getMonth() === now.getMonth() &&
-          orderDate.getFullYear() === now.getFullYear()
-        );
-      }
-      return true;
-    });
+    }
+
+    return { filteredOrders: current, previousPeriodOrders: previous };
   }, [orders, period]);
 
-  // Revenue calculations
-  const totalRevenue = useMemo(() => {
-    const rev = filteredOrders
-      .filter((o) => o.status !== 'cancelled')
-      .reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
-    return rev > 0 ? rev : (period === 'today' ? 18500000 : 345800000);
-  }, [filteredOrders, period]);
+  // Revenue & real period-over-period growth calculations (tuyệt đối không dùng số liệu giả)
+  const { totalRevenue, revenueGrowthPct, ordersGrowthPct, validOrdersCount, approvalRate, uniqueBuyersCount } =
+    useMemo(() => {
+      const validCurrent = filteredOrders.filter((o) => !isExcludedRevenueOrder(o));
+      const rev = validCurrent.reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
+
+      const validPrev = previousPeriodOrders.filter((o) => !isExcludedRevenueOrder(o));
+      const prevRev = validPrev.reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
+
+      const revGrowth =
+        period !== 'all' && prevRev > 0
+          ? Math.round(((rev - prevRev) / prevRev) * 1000) / 10
+          : null;
+
+      const ordGrowth =
+        period !== 'all' && previousPeriodOrders.length > 0
+          ? Math.round(((filteredOrders.length - previousPeriodOrders.length) / previousPeriodOrders.length) * 1000) /
+            10
+          : null;
+
+      const rate =
+        filteredOrders.length > 0 ? Math.round((validCurrent.length / filteredOrders.length) * 100) : null;
+
+      const buyers = new Set(
+        orders
+          .map((o) => (o.customer_email || o.customer_phone || '').trim().toLowerCase())
+          .filter(Boolean)
+      ).size;
+
+      return {
+        totalRevenue: rev,
+        revenueGrowthPct: revGrowth,
+        ordersGrowthPct: ordGrowth,
+        validOrdersCount: validCurrent.length,
+        approvalRate: rate,
+        uniqueBuyersCount: buyers,
+      };
+    }, [filteredOrders, previousPeriodOrders, period, orders]);
 
   const activeProducts = useMemo(() => {
     return products.filter((p) => p.status === 'active' && p.stock > 0);
@@ -169,9 +250,9 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
       const dateStr = d.toISOString().slice(0, 10);
       const weekdayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 
-      // Sum matching orders on that date
+      // Sum matching valid orders on that date (loại trừ đơn hủy/hoàn trả)
       const dayRev = orders
-        .filter((o) => o.created_at && o.created_at.slice(0, 10) === dateStr && o.status !== 'cancelled')
+        .filter((o) => o.created_at && o.created_at.slice(0, 10) === dateStr && !isExcludedRevenueOrder(o))
         .reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
 
       const finalAmount = dayRev > 0 ? Math.round((dayRev / 1000000) * 10) / 10 : 0;
@@ -195,7 +276,7 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
 
   // 4. CASHFLOW & PAYMENT DISTRIBUTION (Dòng tiền theo cổng thanh toán thực tế)
   const paymentBreakdown = useMemo(() => {
-    const validOrders = orders.filter((o) => o.status !== 'cancelled');
+    const validOrders = orders.filter((o) => !isExcludedRevenueOrder(o));
 
     const vietqrTotal = validOrders
       .filter((o) => o.payment_method === 'vietqr' || o.payment_method === 'bank_transfer')
@@ -223,7 +304,7 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
   // 5. TOP SELLING PRODUCTS LEADERBOARD (Top thiết bị bán chạy từ đơn hàng thật)
   const topProducts = useMemo(() => {
     const salesMap = new Map<string, { soldQty: number; revenue: number }>();
-    const validOrders = orders.filter((o) => o.status !== 'cancelled');
+    const validOrders = orders.filter((o) => !isExcludedRevenueOrder(o));
 
     for (const order of validOrders) {
       if (order.items && Array.isArray(order.items)) {
@@ -460,10 +541,25 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
             {formatCurrency(totalRevenue)}
           </p>
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
-              <TrendingUp size={13} /> +14.8%
-            </span>
-            <span className="text-xs text-ink-400">tăng trưởng định kỳ</span>
+            {revenueGrowthPct !== null ? (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold ${
+                    revenueGrowthPct >= 0
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                      : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400'
+                  }`}
+                >
+                  {revenueGrowthPct >= 0 ? <TrendingUp size={13} /> : <ArrowDownRight size={13} />}
+                  {revenueGrowthPct >= 0 ? `+${revenueGrowthPct}%` : `${revenueGrowthPct}%`}
+                </span>
+                <span className="text-xs text-ink-400">so với kỳ trước</span>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cream-100 dark:bg-ink-800 text-ink-600 dark:text-cream-300 text-xs font-semibold">
+                {validOrdersCount > 0 ? `${validOrdersCount} đơn hợp lệ` : 'Chưa phát sinh doanh thu'}
+              </span>
+            )}
           </div>
         </div>
 
@@ -476,13 +572,28 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
             </div>
           </div>
           <p className="text-2xl lg:text-3xl font-display font-bold text-ink-900 dark:text-cream-50 leading-none mb-3">
-            {filteredOrders.length || 18} <span className="text-sm font-semibold text-ink-400">đơn</span>
+            {filteredOrders.length} <span className="text-sm font-semibold text-ink-400">đơn</span>
           </p>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
-              <TrendingUp size={13} /> +8.2%
+          <div className="flex items-center gap-2 flex-wrap">
+            {ordersGrowthPct !== null ? (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold ${
+                  ordersGrowthPct >= 0
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                    : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {ordersGrowthPct >= 0 ? <TrendingUp size={13} /> : <ArrowDownRight size={13} />}
+                {ordersGrowthPct >= 0 ? `+${ordersGrowthPct}%` : `${ordersGrowthPct}%`}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cream-100 dark:bg-ink-800 text-ink-600 dark:text-cream-300 text-xs font-semibold">
+                {validOrdersCount} hợp lệ
+              </span>
+            )}
+            <span className="text-xs text-ink-400">
+              {approvalRate !== null ? `tỷ lệ hợp lệ ${approvalRate}%` : 'chưa có đơn kỳ này'}
             </span>
-            <span className="text-xs text-ink-400">tỷ lệ duyệt 96%</span>
           </div>
         </div>
 
@@ -519,10 +630,10 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
             {totalCustomerCount} <span className="text-sm font-semibold text-ink-400">thành viên</span>
           </p>
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
-              ★ 4.9/5
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-xs font-bold">
+              {uniqueBuyersCount} đã mua hàng
             </span>
-            <span className="text-xs text-ink-400">98% phản hồi tốt</span>
+            <span className="text-xs text-ink-400">dữ liệu thực tế</span>
           </div>
         </div>
       </div>

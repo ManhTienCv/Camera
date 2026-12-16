@@ -72,7 +72,14 @@ class FinanceController extends Controller
                 'payment.id as payment_id',
                 'payment.paid_at',
             ])
-            ->selectRaw("COALESCE(payment.gateway, orders.payment_method, CASE WHEN orders.payment_status IN ('paid', 'completed') THEN 'momo' ELSE 'cod' END) as gateway")
+            ->selectRaw("CASE
+                WHEN COALESCE(payment.gateway, orders.payment_method) IN ('vietqr', 'bank_transfer') THEN 'vietqr'
+                WHEN COALESCE(payment.gateway, orders.payment_method) = 'momo' THEN 'momo'
+                WHEN COALESCE(payment.gateway, orders.payment_method) = 'cod' THEN 'cod'
+                WHEN COALESCE(payment.gateway, orders.payment_method) IS NULL OR COALESCE(payment.gateway, orders.payment_method) = '' THEN
+                    CASE WHEN orders.payment_status IN ('paid', 'completed') THEN 'momo' ELSE 'cod' END
+                ELSE 'unknown'
+            END as gateway")
             ->selectRaw("COALESCE(
                 CASE WHEN payment.status = 'completed' THEN 'paid' ELSE payment.status END,
                 CASE WHEN orders.payment_status = 'completed' THEN 'paid' ELSE orders.payment_status END,
@@ -90,7 +97,7 @@ class FinanceController extends Controller
             'date_to' => ['nullable', 'date_format:Y-m-d', ...($request->filled('date_from') ? ['after_or_equal:date_from'] : [])],
             'min_amount' => ['nullable', 'numeric', 'min:0', 'max:9999999999999.99'],
             'max_amount' => ['nullable', 'numeric', 'min:0', 'max:9999999999999.99', ...($request->filled('min_amount') ? ['gte:min_amount'] : [])],
-            'gateway' => ['nullable', Rule::in(['cod', 'momo', 'unknown'])],
+            'gateway' => ['nullable', Rule::in(['cod', 'momo', 'vietqr', 'unknown'])],
             'payment_status' => ['nullable', Rule::in(array_keys(self::STATUSES))],
             'sort' => ['nullable', Rule::in(['newest', 'oldest', 'amount_asc', 'amount_desc'])],
             'page' => ['nullable', 'integer', 'min:1'],

@@ -18,12 +18,15 @@ echo "==> Validating Nginx configuration..."
 nginx -t
 
 echo "==> Configuring Laravel storage and caches..."
+mkdir -p /var/www/html/public/uploads /var/www/html/storage/app/public/uploads/products
 php artisan storage:link --force || true
 
-if [ "$AUTO_MIGRATE" = "true" ]; then
-    echo "==> Running database migrations..."
-    php artisan migrate --force || true
+if [ "${SKIP_MIGRATE:-false}" != "true" ]; then
+    echo "==> Running database migrations safely..."
+    php artisan migrate --force || (echo "==> Retrying migrations in 3s..." && sleep 3 && php artisan migrate --force)
+fi
 
+if [ "$AUTO_MIGRATE" = "true" ]; then
     # Tự động nạp dữ liệu mẫu nếu CSDL mới chưa có người dùng
     USER_COUNT=$(php artisan tinker --execute="echo \App\Models\User::count();" 2>/dev/null || echo "0")
     if [ "$USER_COUNT" = "0" ] || [ -z "$USER_COUNT" ]; then

@@ -240,16 +240,19 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({ onNavigate }) => {
   const handleConfirmPaidOrder = async (orderId: string) => {
     setConfirmingOrderId(orderId);
     try {
-      toast.info('Đang xác nhận trạng thái thanh toán đơn hàng...');
-      const res = await api.confirmPayment(orderId);
-      if (res && res.order) {
-        toast.success('Xác nhận thanh toán MoMo thành công! Đơn hàng đã chuyển sang Đang giao.');
+      toast.info('Đang kiểm tra trạng thái và gửi thông báo đối soát...');
+      const res = await api.notifyTransfer(orderId);
+      if (res && res.already_paid) {
+        toast.success(res.message || 'Đơn hàng của bạn đã được xác nhận thanh toán!');
+        setRefreshKey((k) => k + 1);
+      } else if (res && res.order) {
+        toast.info(res.message || 'Đã ghi nhận thông báo chuyển khoản! Đơn hàng đang chờ đối soát xác nhận thanh toán.');
         setRefreshKey((k) => k + 1);
       } else {
-        toast.warning('Chưa thể xác nhận đơn hàng, vui lòng thử lại.');
+        toast.warning('Chưa thể kiểm tra trạng thái đơn hàng, vui lòng thử lại.');
       }
     } catch (err: any) {
-      toast.error(err.message || 'Lỗi khi xác nhận đơn hàng.');
+      toast.error(err.message || 'Lỗi khi gửi thông báo đối soát thanh toán.');
     } finally {
       setConfirmingOrderId(null);
     }

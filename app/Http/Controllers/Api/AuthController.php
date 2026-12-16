@@ -11,6 +11,7 @@ use App\Services\EmailService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class AuthController extends Controller
@@ -69,37 +70,37 @@ class AuthController extends Controller
         ];
     }
 
-    // 1. REGISTER
-    public function register(Request $request)
+    /**
+     * Giới hạn tối đa 5 lần nhập sai OTP liên tiếp (hủy mã OTP nếu vượt ngưỡng)
+     */
+    protected function recordFailedOtpAttempt(string $otpKey, string $attemptsKey)
     {
-        $request->validate([
-            'email' => 'required|email|max:255',
-            'password' => 'required|string|min:6',
-            'fullName' => 'required|string|max:255',
-            'phone' => 'nullable|string|max:20',
-        ]);
+        $maxAttempts = 5;
+        $attempts = (int) Cache::get($attemptsKey, 0) + 1;
 
-        $email = strtolower(trim($request->email));
+        if ($attempts >= $maxAttempts) {
+            Cache::forget($otpKey);
+            Cache::forget($attemptsKey);
 
-        if (User::where('email', $email)->exists()) {
-            return response()->json(['message' => 'Email này đã được đăng ký trên hệ thống.'], 400);
+            return response()->json([
+                'message' => 'Bạn đã nhập sai mã OTP quá 5 lần liên tiếp. Mã OTP đã bị hủy, vui lòng yêu cầu gửi lại mã mới.',
+            ], 429);
         }
 
-        $user = User::create([
-            'name' => trim($request->fullName),
-            'email' => $email,
-            'password' => Hash::make($request->password),
-            'phone' => $request->phone ? trim($request->phone) : null,
-            'role' => 'customer',
-        ]);
-
-        $token = $this->createToken($user);
+        Cache::put($attemptsKey, $attempts, now()->addMinutes(5));
+        $remaining = $maxAttempts - $attempts;
 
         return response()->json([
-            'message' => 'Đăng ký tài khoản thành công!',
-            'token' => $token,
-            'user' => $this->formatUser($user),
-        ], 201);
+            'message' => "Mã OTP không chính xác hoặc đã hết hạn. Bạn còn {$remaining} lần thử.",
+        ], 400);
+    }
+
+    // 1. REGISTER (Vô hiệu hóa đăng ký trực tiếp không qua OTP — UI sử dụng luồng 2 bước OTP)
+    public function register(Request $request)
+    {
+        return response()->json([
+            'message' => 'Đăng ký trực tiếp không xác thực đã bị vô hiệu hóa. Vui lòng sử dụng luồng xác thực email qua mã OTP.',
+        ], 403);
     }
 
     // 1.1 SEND REGISTER OTP
@@ -115,16 +116,25 @@ class AuthController extends Controller
             return response()->json(['message' => 'Email này đã được đăng ký tài khoản trên hệ thống.'], 400);
         }
 
+        $otpKey = 'reg_otp_' . $email;
+        $attemptsKey = $otpKey . '_attempts';
         $otp = (string) random_int(100000, 999999);
-        Cache::put('reg_otp_' . $email, $otp, now()->addMinutes(5));
 
-        // Gửi email thực tế qua Gmail SMTP
+        Cache::put($otpKey, $otp, now()->addMinutes(5));
+        Cache::forget($attemptsKey);
+
+        // Gửi email OTP thực tế qua Brevo API / Mailer
         $sent = EmailService::sendRegisterOtp($email, $request->fullName ?? '', $otp);
 
+        if (!$sent) {
+            Cache::forget($otpKey);
+            return response()->json([
+                'message' => 'Hệ thống không thể gửi email mã xác thực OTP lúc này. Vui lòng thử lại sau ít phút.',
+            ], 503);
+        }
+
         return response()->json([
-            'message' => $sent 
-                ? 'Mã xác thực OTP đã được gửi trực tiếp tới email ' . $email . ' của bạn.' 
-                : 'Đã tạo mã xác thực. Vui lòng kiểm tra hộp thư email của bạn.',
+            'message' => 'Mã xác thực OTP đã được gửi trực tiếp tới email ' . $email . ' của bạn.',
             'email' => $email,
         ]);
     }
@@ -141,10 +151,16 @@ class AuthController extends Controller
         ]);
 
         $email = strtolower(trim($request->email));
-        $cachedOtp = Cache::get('reg_otp_' . $email);
+        $otpKey = 'reg_otp_' . $email;
+        $attemptsKey = $otpKey . '_attempts';
+        $cachedOtp = Cache::get($otpKey);
 
-        if (!$cachedOtp || $cachedOtp !== trim($request->otp)) {
-            return response()->json(['message' => 'Mã OTP không chính xác hoặc đã hết hạn (5 phút).'], 400);
+        if (!$cachedOtp) {
+            return response()->json(['message' => 'Mã OTP không tồn tại hoặc đã hết hạn (5 phút). Vui lòng yêu cầu mã mới.'], 400);
+        }
+
+        if (!hash_equals((string) $cachedOtp, trim($request->otp))) {
+            return $this->recordFailedOtpAttempt($otpKey, $attemptsKey);
         }
 
         if (User::where('email', $email)->exists()) {
@@ -159,15 +175,18 @@ class AuthController extends Controller
             'role' => 'customer',
         ]);
 
-        Cache::forget('reg_otp_' . $email);
+        Cache::forget($otpKey);
+        Cache::forget($attemptsKey);
         $token = $this->createToken($user);
 
-        // Gửi email chào mừng thành viên mới qua SMTP
-        try {
-            EmailService::sendWelcomeRegistration($user);
-        } catch (\Throwable $e) {
-            Log::warning('Send welcome registration email failed: ' . $e->getMessage());
-        }
+        // Gửi email chào mừng thành viên mới sau khi trả response để không chặn UX
+        app()->terminating(function () use ($user) {
+            try {
+                EmailService::sendWelcomeRegistration($user);
+            } catch (\Throwable $e) {
+                Log::warning('Send welcome registration email failed: ' . $e->getMessage());
+            }
+        });
 
         return response()->json([
             'message' => 'Xác thực OTP & Đăng ký tài khoản thành công!',
@@ -192,18 +211,54 @@ class AuthController extends Controller
         }
 
         $token = $this->createToken($user);
+        $ipAddress = $request->ip();
+        $userAgent = $request->userAgent();
 
-        // Gửi email cảnh báo bảo mật khi đăng nhập thành công
-        try {
-            EmailService::sendLoginNotification($user, $request->ip(), $request->userAgent());
-        } catch (\Throwable $e) {
-            Log::warning('Send login notification email failed: ' . $e->getMessage());
-        }
+        // Đẩy gửi email thông báo đăng nhập sang sau khi trả response (tránh kéo trễ login 3-4s)
+        app()->terminating(function () use ($user, $ipAddress, $userAgent) {
+            try {
+                EmailService::sendLoginNotification($user, $ipAddress, $userAgent);
+            } catch (\Throwable $e) {
+                Log::warning('Send login notification email failed: ' . $e->getMessage());
+            }
+        });
 
         return response()->json([
             'message' => 'Đăng nhập thành công!',
             'token' => $token,
             'user' => $this->formatUser($user),
+        ]);
+    }
+
+    // 2.0 LOGOUT (Thu hồi Bearer Token hiện tại vào blacklist Cache khớp User::resolveByToken)
+    public function logout(Request $request)
+    {
+        $authHeader = (string) $request->header('Authorization', '');
+        if (Str::startsWith($authHeader, 'Bearer ')) {
+            $token = trim(Str::substr($authHeader, 7));
+
+            if ($token !== '') {
+                // 1. Xóa khóa Cache fallback theo SHA256
+                Cache::forget('auth_token_' . hash('sha256', $token));
+
+                // 2. Thu hồi HMAC Signed Token bằng revoked_token_{signature} với TTL còn lại
+                if (str_contains($token, '.')) {
+                    $tokenRaw = str_starts_with($token, 'camerahub_') ? substr($token, 10) : $token;
+                    $parts = explode('.', $tokenRaw, 2);
+                    if (count($parts) === 2) {
+                        [$payloadEncoded, $signature] = $parts;
+                        $payload = json_decode(base64_decode($payloadEncoded), true);
+                        $exp = is_array($payload) && isset($payload['exp']) ? (int) $payload['exp'] : (time() + 86400 * 30);
+                        $remainingSeconds = max(60, $exp - time());
+
+                        Cache::put('revoked_token_' . $signature, true, $remainingSeconds);
+                    }
+                }
+            }
+        }
+
+        return response()->json([
+            'message' => 'Đăng xuất và thu hồi phiên đăng nhập thành công!',
         ]);
     }
 
@@ -221,15 +276,24 @@ class AuthController extends Controller
             return response()->json(['message' => 'Không tìm thấy tài khoản nào liên kết với email này.'], 404);
         }
 
+        $otpKey = 'forgot_pass_otp_' . $email;
+        $attemptsKey = $otpKey . '_attempts';
         $otp = (string) random_int(100000, 999999);
-        Cache::put('forgot_pass_otp_' . $email, $otp, now()->addMinutes(5));
+
+        Cache::put($otpKey, $otp, now()->addMinutes(5));
+        Cache::forget($attemptsKey);
 
         $sent = EmailService::sendForgotPasswordOtp($email, $user->name, $otp);
 
+        if (!$sent) {
+            Cache::forget($otpKey);
+            return response()->json([
+                'message' => 'Hệ thống không thể gửi email mã OTP đặt lại mật khẩu lúc này. Vui lòng thử lại sau ít phút.',
+            ], 503);
+        }
+
         return response()->json([
-            'message' => $sent 
-                ? 'Mã OTP đặt lại mật khẩu đã được gửi tới email ' . $email . ' của bạn.' 
-                : 'Mã xác thực OTP đã được tạo. Vui lòng kiểm tra hộp thư email của bạn.',
+            'message' => 'Mã OTP đặt lại mật khẩu đã được gửi tới email ' . $email . ' của bạn.',
             'email' => $email,
         ]);
     }
@@ -244,10 +308,16 @@ class AuthController extends Controller
         ]);
 
         $email = strtolower(trim($request->email));
-        $cachedOtp = Cache::get('forgot_pass_otp_' . $email);
+        $otpKey = 'forgot_pass_otp_' . $email;
+        $attemptsKey = $otpKey . '_attempts';
+        $cachedOtp = Cache::get($otpKey);
 
-        if (!$cachedOtp || $cachedOtp !== trim($request->otp)) {
-            return response()->json(['message' => 'Mã OTP không chính xác hoặc đã hết hạn (5 phút).'], 400);
+        if (!$cachedOtp) {
+            return response()->json(['message' => 'Mã OTP không tồn tại hoặc đã hết hạn (5 phút). Vui lòng yêu cầu mã mới.'], 400);
+        }
+
+        if (!hash_equals((string) $cachedOtp, trim($request->otp))) {
+            return $this->recordFailedOtpAttempt($otpKey, $attemptsKey);
         }
 
         $user = User::where('email', $email)->first();
@@ -258,7 +328,8 @@ class AuthController extends Controller
         $user->password = Hash::make($request->newPassword);
         $user->save();
 
-        Cache::forget('forgot_pass_otp_' . $email);
+        Cache::forget($otpKey);
+        Cache::forget($attemptsKey);
 
         // Gửi email cảnh báo bảo mật đổi mật khẩu thành công
         try {
@@ -390,19 +461,28 @@ class AuthController extends Controller
             return response()->json(['message' => 'Địa chỉ email này đã có tài khoản khác sử dụng.'], 400);
         }
 
+        $otpKey = 'change_email_otp_' . $user->id;
+        $attemptsKey = $otpKey . '_attempts';
         $otp = (string) random_int(100000, 999999);
-        Cache::put('change_email_otp_' . $user->id, [
+
+        Cache::put($otpKey, [
             'otp' => $otp,
             'newEmail' => $newEmail,
         ], now()->addMinutes(5));
+        Cache::forget($attemptsKey);
 
-        // Gửi email thực tế qua Gmail SMTP
+        // Gửi email OTP thực tế qua Brevo API / Mailer
         $sent = EmailService::sendChangeEmailOtp($newEmail, $user->name, $otp);
 
+        if (!$sent) {
+            Cache::forget($otpKey);
+            return response()->json([
+                'message' => 'Hệ thống không thể gửi email mã xác thực OTP lúc này. Vui lòng thử lại sau ít phút.',
+            ], 503);
+        }
+
         return response()->json([
-            'message' => $sent 
-                ? 'Mã xác thực OTP đã được gửi đến email mới ' . $newEmail . '.' 
-                : 'Đã tạo mã xác thực. Vui lòng kiểm tra email của bạn.',
+            'message' => 'Mã xác thực OTP đã được gửi đến email mới ' . $newEmail . '.',
             'newEmail' => $newEmail,
         ]);
     }
@@ -422,16 +502,23 @@ class AuthController extends Controller
         ]);
 
         $newEmail = strtolower(trim($request->newEmail));
-        $cached = Cache::get('change_email_otp_' . $user->id);
+        $otpKey = 'change_email_otp_' . $user->id;
+        $attemptsKey = $otpKey . '_attempts';
+        $cached = Cache::get($otpKey);
 
-        if (!$cached || ($cached['otp'] ?? '') !== trim($request->otp) || ($cached['newEmail'] ?? '') !== $newEmail) {
-            return response()->json(['message' => 'Mã OTP không chính xác hoặc đã hết hạn.'], 400);
+        if (!$cached || !is_array($cached)) {
+            return response()->json(['message' => 'Mã OTP không tồn tại hoặc đã hết hạn. Vui lòng yêu cầu mã mới.'], 400);
+        }
+
+        if (!hash_equals((string) ($cached['otp'] ?? ''), trim($request->otp)) || ($cached['newEmail'] ?? '') !== $newEmail) {
+            return $this->recordFailedOtpAttempt($otpKey, $attemptsKey);
         }
 
         $user->email = $newEmail;
         $user->save();
 
-        Cache::forget('change_email_otp_' . $user->id);
+        Cache::forget($otpKey);
+        Cache::forget($attemptsKey);
 
         return response()->json([
             'message' => 'Cập nhật địa chỉ email thành công!',

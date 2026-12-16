@@ -16,12 +16,13 @@ Route::prefix('v1')->group(function () {
     // 1. Authentication & Profile
     Route::post('/auth/register', [AuthController::class, 'register']);
     Route::post('/auth/login', [AuthController::class, 'login']);
-    Route::post('/auth/send-register-otp', [AuthController::class, 'sendRegisterOtp']);
-    Route::post('/auth/register-with-otp', [AuthController::class, 'registerWithOtp']);
-    Route::post('/auth/forgot-password/send-otp', [AuthController::class, 'sendForgotPasswordOtp']);
-    Route::post('/auth/forgot-password/reset', [AuthController::class, 'resetPasswordWithOtp']);
-    Route::post('/auth/send-change-email-otp', [AuthController::class, 'sendChangeEmailOtp']);
-    Route::post('/auth/verify-change-email-otp', [AuthController::class, 'verifyChangeEmailOtp']);
+    Route::post('/auth/logout', [AuthController::class, 'logout'])->middleware('auth.token');
+    Route::post('/auth/send-register-otp', [AuthController::class, 'sendRegisterOtp'])->middleware('throttle:5,1');
+    Route::post('/auth/register-with-otp', [AuthController::class, 'registerWithOtp'])->middleware('throttle:10,1');
+    Route::post('/auth/forgot-password/send-otp', [AuthController::class, 'sendForgotPasswordOtp'])->middleware('throttle:5,1');
+    Route::post('/auth/forgot-password/reset', [AuthController::class, 'resetPasswordWithOtp'])->middleware('throttle:10,1');
+    Route::post('/auth/send-change-email-otp', [AuthController::class, 'sendChangeEmailOtp'])->middleware('throttle:5,1');
+    Route::post('/auth/verify-change-email-otp', [AuthController::class, 'verifyChangeEmailOtp'])->middleware('throttle:10,1');
     Route::get('/auth/me', [AuthController::class, 'me']);
     Route::put('/auth/profile', [AuthController::class, 'updateProfile']);
     Route::put('/auth/password', [AuthController::class, 'changePassword']);
@@ -80,7 +81,10 @@ Route::prefix('v1')->group(function () {
     Route::get('/orders/{id}', [OrderController::class, 'show']);
     Route::post('/orders/{id}/cancel', [OrderController::class, 'cancelOrder']);
     Route::post('/orders/{id}/return', [OrderController::class, 'requestReturn']);
-    Route::post('/orders/{id}/confirm-payment', [OrderController::class, 'confirmPayment']);
+    Route::post('/orders/{id}/notify-transfer', [OrderController::class, 'notifyTransfer'])->middleware(['auth.token', 'throttle:10,1']);
+
+    // 6.1 Public Store Settings (Safe display config only, zero secrets)
+    Route::get('/settings', [\App\Http\Controllers\Api\SettingController::class, 'index']);
 
     // 7. Payment Gateways (MoMo & VietQR Bank Webhook)
     Route::post('/payment/momo/create', [\App\Http\Controllers\Api\PaymentController::class, 'createMomoPayment']);
@@ -95,7 +99,7 @@ Route::prefix('v1')->group(function () {
     Route::get('/shipping/ghn/districts/{provinceId}', [\App\Http\Controllers\Api\ShippingController::class, 'getDistricts']);
     Route::get('/shipping/ghn/wards/{districtId}', [\App\Http\Controllers\Api\ShippingController::class, 'getWards']);
     Route::post('/shipping/ghn/fee', [\App\Http\Controllers\Api\ShippingController::class, 'calculateFee']);
-    Route::post('/shipping/ghn/sync/{id}', [\App\Http\Controllers\Api\ShippingController::class, 'syncGhnOrder']);
+    Route::post('/shipping/ghn/sync/{id}', [\App\Http\Controllers\Api\ShippingController::class, 'syncGhnOrder'])->middleware('auth.token');
     Route::post('/shipping/ghn/webhook', [\App\Http\Controllers\Api\ShippingController::class, 'handleGhnWebhook']);
 
     // 9. Live Chat APIs (Customer side)
@@ -165,5 +169,8 @@ Route::prefix('v1')->group(function () {
 
         // Inventory Ledger & Stock Movements
         Route::get('/admin/inventory/movements', [\App\Http\Controllers\Admin\InventoryController::class, 'index']);
+
+        // Store Settings Management (MySQL persistent)
+        Route::put('/admin/settings', [\App\Http\Controllers\Api\SettingController::class, 'update']);
     });
 });

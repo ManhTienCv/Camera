@@ -259,28 +259,29 @@ export function Header({ onNavigate, currentPage, categories }: Props) {
                 </span>
               </button>
 
-              {/* 3. User Authentication Pill & Dropdown (Larger & Prominent matching Image 1) */}
-              <div ref={userMenuRef} className="relative">
+              {/* 3. User Authentication Pill & Dropdown (Responsive: Avatar-only on Mobile < sm to prevent 390px overflow) */}
+              <div ref={userMenuRef} className="relative shrink-0 min-w-0">
                 {user ? (
                   // Logged In User Pill
                   <button
                     onClick={() => setUserDropdownOpen(!userDropdownOpen)}
-                    className="flex items-center gap-3 pl-1.5 pr-4 py-1.5 bg-white dark:bg-ink-900 hover:bg-cream-50 dark:hover:bg-ink-800 border border-cream-300 dark:border-ink-700 rounded-full shadow-2xs transition-all cursor-pointer group"
+                    className="flex items-center gap-0 sm:gap-2.5 p-1 sm:pl-1.5 sm:pr-3.5 sm:py-1.5 bg-white dark:bg-ink-900 hover:bg-cream-50 dark:hover:bg-ink-800 border border-cream-300 dark:border-ink-700 rounded-full shadow-2xs transition-all cursor-pointer group max-w-full"
+                    aria-label={user.fullName || 'Tài khoản'}
                   >
-                    <div className="w-9 h-9 rounded-full bg-accent-50 dark:bg-accent-950/60 text-accent-700 dark:text-accent-400 flex items-center justify-center font-bold text-base border border-accent-200 dark:border-accent-800 group-hover:scale-105 transition-transform">
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-accent-50 dark:bg-accent-950/60 text-accent-700 dark:text-accent-400 flex items-center justify-center font-bold text-sm sm:text-base border border-accent-200 dark:border-accent-800 group-hover:scale-105 transition-transform shrink-0">
                       {userInitial}
                     </div>
-                    <span className="font-bold text-sm text-ink-900 dark:text-ink-100 max-w-[140px] truncate">
+                    <span className="hidden sm:inline font-bold text-sm text-ink-900 dark:text-ink-100 max-w-[130px] truncate">
                       {user.fullName || 'Tài khoản'}
                     </span>
                   </button>
                 ) : (
-                  // Prominent Login Button (Larger, rounded-full pill matching Image 1)
+                  // Prominent Login Button (Compact on Mobile < sm)
                   <button
                     onClick={() => openAuthModal('login')}
-                    className="flex items-center gap-2 px-6 py-2.5 bg-accent-500 hover:bg-accent-600 text-white rounded-full font-bold text-sm shadow-md hover:shadow-lg active:scale-95 transition-all cursor-pointer"
+                    className="flex items-center gap-1.5 sm:gap-2 px-3.5 sm:px-6 py-2 sm:py-2.5 bg-accent-500 hover:bg-accent-600 text-white rounded-full font-bold text-xs sm:text-sm shadow-md hover:shadow-lg active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    <UserIcon size={17} />
+                    <UserIcon size={16} />
                     <span>Đăng Nhập</span>
                   </button>
                 )}
@@ -385,7 +386,7 @@ export function Header({ onNavigate, currentPage, categories }: Props) {
               {/* Mobile menu trigger */}
               <button
                 onClick={() => setMobileOpen(!mobileOpen)}
-                className="lg:hidden p-2.5 hover:bg-cream-100 dark:hover:bg-ink-800 text-ink-800 dark:text-ink-200 rounded-2xl transition-colors cursor-pointer"
+                className="lg:hidden p-2 hover:bg-cream-100 dark:hover:bg-ink-800 text-ink-800 dark:text-ink-200 rounded-2xl transition-colors cursor-pointer shrink-0"
                 aria-label="Menu"
               >
                 {mobileOpen ? <X size={22} /> : <Menu size={22} />}

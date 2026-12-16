@@ -21,6 +21,7 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
   const [product, setProduct] = useState<Product | null>(null);
   const [related, setRelated] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [quantity, setQuantity] = useState(1);
   const [activeImage, setActiveImage] = useState(0);
   const [added, setAdded] = useState(false);
@@ -31,49 +32,60 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
   const { isInCompare, addToCompare, removeFromCompare } = useCompare();
   const inCompare = product ? isInCompare(product.id) : false;
 
-  useEffect(() => {
-    (async () => {
-      setLoading(true);
-      setQuantity(1);
-      setActiveImage(0);
-      setAdded(false);
-      setActiveTab('desc');
+  const loadProductDetail = async () => {
+    setLoading(true);
+    setFetchError(null);
+    setQuantity(1);
+    setActiveImage(0);
+    setAdded(false);
+    setActiveTab('desc');
 
-      try {
-        const prod = await api.getProductBySlug(slug);
-        setProduct(prod);
+    try {
+      const prod = await api.getProductBySlug(slug);
+      setProduct(prod);
 
-        if (prod) {
-          const [revRes, relRes] = await Promise.all([
-            api.getProductReviews(prod.id).catch(() => null),
-            api.getRelatedProducts(prod.id, 4).catch(() => null),
-          ]);
+      if (prod) {
+        const [revRes, relRes] = await Promise.all([
+          api.getProductReviews(prod.id).catch(() => null),
+          api.getRelatedProducts(prod.id, 4).catch(() => null),
+        ]);
 
-          if (revRes && revRes.stats) {
-            setReviewCount(revRes.stats.count);
-          } else {
-            setReviewCount(prod.review_count || 0);
-          }
-
-          if (relRes && relRes.length > 0) {
-            setRelated(relRes);
-          } else if (prod.category_id) {
-            const categoryObj = categories.find((c) => String(c.id) === String(prod.category_id));
-            const catProducts = await api.getProducts({ category: categoryObj?.slug }).catch(() => []);
-            const rel = catProducts
-              .filter((p) => String(p.id) !== String(prod.id))
-              .slice(0, 4);
-            setRelated(rel);
-          } else {
-            setRelated([]);
-          }
+        if (revRes && revRes.stats) {
+          setReviewCount(revRes.stats.count);
+        } else {
+          setReviewCount(prod.review_count || 0);
         }
-      } catch (e) {
-        console.error('Failed to load product detail:', e);
-      } finally {
-        setLoading(false);
+
+        if (relRes && relRes.length > 0) {
+          setRelated(relRes);
+        } else if (prod.category_id) {
+          const categoryObj = categories.find((c) => String(c.id) === String(prod.category_id));
+          const catProducts = await api.getProducts({ category: categoryObj?.slug }).catch(() => []);
+          const rel = catProducts
+            .filter((p) => String(p.id) !== String(prod.id))
+            .slice(0, 4);
+          setRelated(rel);
+        } else {
+          setRelated([]);
+        }
       }
-    })();
+    } catch (e: any) {
+      console.error('Failed to load product detail:', e);
+      if (e?.status === 404) {
+        setProduct(null);
+      } else {
+        setProduct(null);
+        setFetchError(
+          e?.message || 'Không thể kết nối tới máy chủ để tải chi tiết sản phẩm. Vui lòng thử lại.'
+        );
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadProductDetail();
   }, [slug, categories]);
 
   // Sync review count listener
@@ -118,6 +130,33 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
     );
   }
 
+  if (fetchError) {
+    return (
+      <div className="w-full max-w-2xl mx-auto px-4 py-16 text-center space-y-4">
+        <p className="font-bold text-lg text-rose-700 dark:text-rose-300">
+          Lỗi kết nối khi tải chi tiết sản phẩm
+        </p>
+        <p className="text-sm text-ink-500 dark:text-ink-400">{fetchError}</p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => loadProductDetail()}
+            className="btn-accent px-6 py-2.5 text-sm font-bold cursor-pointer"
+          >
+            Thử lại
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate({ name: 'catalog' })}
+            className="btn-secondary px-6 py-2.5 text-sm font-bold cursor-pointer"
+          >
+            Quay lại danh sách sản phẩm
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!product) {
     return (
       <div className="w-full max-w-7xl mx-auto px-4 py-16 text-center">
@@ -134,13 +173,14 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
       ? Math.round(((product.original_price - product.price) / product.original_price) * 100)
       : 0;
 
-  const gallery = [product.image_url, ...(product.gallery || [])].filter(Boolean);
-  const category = categories.find((c) => c.id === product.category_id);
+  // Khử trùng lặp ảnh chính khỏi danh sách gallery
+  const gallery = Array.from(new Set([product.image_url, ...(product.gallery || [])].filter(Boolean)));
+  const category = categories.find((c) => String(c.id) === String(product.category_id));
 
   return (
-    <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fade-in">
+    <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 animate-fade-in overflow-x-clip">
       {/* Breadcrumb */}
-      <div className="flex items-center gap-2 text-sm text-ink-400 mb-6 flex-wrap">
+      <div className="flex items-center gap-2 text-sm text-ink-400 mb-6 flex-wrap min-w-0">
         <button onClick={() => onNavigate({ name: 'home' })} className="hover:text-ink-700">Trang chủ</button>
         <ChevronRight size={14} />
         <button onClick={() => onNavigate({ name: 'catalog' })} className="hover:text-ink-700">Sản phẩm</button>
@@ -156,13 +196,13 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
           </>
         )}
         <ChevronRight size={14} />
-        <span className="text-ink-700 truncate">{product.name}</span>
+        <span className="text-ink-700 truncate max-w-full">{product.name}</span>
       </div>
 
-      <div className="grid lg:grid-cols-2 gap-8 lg:gap-12 mb-12">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 mb-12 min-w-0">
         {/* Images */}
-        <div>
-          <div className="aspect-square rounded-3xl overflow-hidden bg-cream-100 mb-4 border border-cream-200">
+        <div className="min-w-0">
+          <div className="aspect-square rounded-3xl overflow-hidden bg-cream-100 mb-4 border border-cream-200 max-w-full">
             <img
               src={gallery[activeImage] || product.image_url}
               alt={product.name}
@@ -170,7 +210,7 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
             />
           </div>
           {gallery.length > 1 && (
-            <div className="flex gap-3 overflow-x-auto pb-2">
+            <div className="flex gap-3 overflow-x-auto pb-2 max-w-full">
               {gallery.map((img, i) => (
                 <button
                   key={i}
@@ -187,7 +227,7 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
         </div>
 
         {/* Info */}
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2 mb-3">
             <span className="text-sm font-bold text-ink-500 uppercase tracking-wider">
               {product.brand}
@@ -264,8 +304,8 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
 
           {/* Quantity + Add to cart */}
           <div className="space-y-3 mb-6">
-            <div className="flex items-center gap-4">
-              <div className="flex items-center border border-cream-300 rounded-2xl overflow-hidden bg-white">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center border border-cream-300 rounded-2xl overflow-hidden bg-white shrink-0">
                 <button
                   onClick={() => setQuantity((q) => Math.max(1, q - 1))}
                   disabled={product.stock <= 0}
@@ -273,7 +313,7 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
                 >
                   <Minus size={16} />
                 </button>
-                <span className="px-5 font-bold text-ink-900 min-w-[2.5rem] text-center text-sm">
+                <span className="px-4 font-bold text-ink-900 min-w-[2.25rem] text-center text-sm">
                   {product.stock <= 0 ? 0 : quantity}
                 </span>
                 <button
@@ -287,7 +327,7 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
               <button
                 onClick={handleAddToCart}
                 disabled={product.stock <= 0}
-                className={`flex-1 ${added ? 'btn-accent' : 'btn-primary'} py-3 rounded-2xl font-bold text-sm shadow-sm cursor-pointer disabled:opacity-50`}
+                className={`flex-1 min-w-[160px] ${added ? 'btn-accent' : 'btn-primary'} py-3 rounded-2xl font-bold text-sm shadow-sm cursor-pointer disabled:opacity-50`}
               >
                 {product.stock <= 0 ? (
                   'Sản phẩm tạm hết hàng'
@@ -369,9 +409,9 @@ export function ProductDetailPage({ slug, onNavigate, categories }: Props) {
       {/* ========================================================================= */}
       {/* 3 Main Product Tabs (Matches Image 1) */}
       {/* ========================================================================= */}
-      <div className="mb-16">
-        <div className="border-b border-cream-200 mb-8">
-          <div className="flex items-center gap-8 overflow-x-auto pb-0.5 relative">
+      <div className="mb-16 max-w-full min-w-0">
+        <div className="border-b border-cream-200 mb-8 max-w-full overflow-hidden">
+          <div className="flex items-center gap-5 sm:gap-8 overflow-x-auto max-w-full pb-0.5 relative scrollbar-none">
             {[
               { id: 'desc', label: 'Mô Tả Sản Phẩm', icon: Info },
               { id: 'specs', label: 'Thông Số Kỹ Thuật Chi Tiết', icon: FileText },

@@ -26,6 +26,7 @@ export const AVAILABLE_CARRIERS: ShippingCarrier[] = [
 ];
 
 export const FREE_SHIPPING_THRESHOLD = 1000000; // 1,000,000 VND
+export const STANDARD_SHIPPING_FEE = 30000; // 30,000 VND
 
 export interface ShippingCalculationParams {
   carrierId: string;
@@ -38,25 +39,34 @@ export function calculateShippingFee(params: ShippingCalculationParams): {
   fee: number;
   originalFee: number;
   isFree: boolean;
+  threshold: number;
+  remainingForFree: number;
   carrier: ShippingCarrier;
 } {
   const carrier =
     AVAILABLE_CARRIERS.find((c) => c.id === params.carrierId) || AVAILABLE_CARRIERS[0];
   const settings = getStoreSettings();
-  const threshold = settings.freeShippingThreshold || FREE_SHIPPING_THRESHOLD;
+  // Đồng bộ quy tắc Freeship từ cài đặt cửa hàng (MySQL store_settings, mặc định 1.000.000đ, phí chuẩn 30.000đ)
+  const threshold =
+    typeof settings.freeShippingThreshold === 'number' && settings.freeShippingThreshold > 0
+      ? settings.freeShippingThreshold
+      : FREE_SHIPPING_THRESHOLD;
   const originalFee =
     typeof settings.shippingFee === 'number' && settings.shippingFee >= 0
       ? settings.shippingFee
-      : carrier.baseFee;
+      : STANDARD_SHIPPING_FEE;
 
-  // Freeship for orders >= freeShippingThreshold
+  // Freeship for orders >= 1,000,000 VND
   const isEligibleForFree = params.subtotal >= threshold;
   const fee = isEligibleForFree ? 0 : originalFee;
+  const remainingForFree = Math.max(0, threshold - params.subtotal);
 
   return {
     fee,
     originalFee,
     isFree: isEligibleForFree,
+    threshold,
+    remainingForFree,
     carrier,
   };
 }

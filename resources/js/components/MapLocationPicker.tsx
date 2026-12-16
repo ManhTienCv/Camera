@@ -482,11 +482,11 @@ export function MapLocationPicker({
       }}
     >
       <div
-        className="relative w-full max-w-2xl bg-white dark:bg-ink-900 rounded-3xl shadow-2xl border border-cream-200 dark:border-ink-800 overflow-hidden my-auto flex flex-col cursor-default animate-scale-up"
+        className="relative w-full max-w-2xl bg-white dark:bg-ink-900 rounded-3xl shadow-2xl border border-cream-200 dark:border-ink-800 my-auto flex flex-col cursor-default animate-scale-up"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header - Compact */}
-        <div className="px-6 py-3.5 border-b border-cream-100 dark:border-ink-800 flex items-center justify-between bg-cream-50/60 dark:bg-ink-950/60 shrink-0">
+        <div className="px-6 py-3.5 border-b border-cream-100 dark:border-ink-800 flex items-center justify-between bg-cream-50/60 dark:bg-ink-950/60 shrink-0 rounded-t-3xl">
           <div>
 
             <h2 className="font-display font-bold text-lg text-ink-900 dark:text-cream-50 leading-tight">
@@ -502,8 +502,8 @@ export function MapLocationPicker({
           </button>
         </div>
 
-        {/* Search & Map Toolbar */}
-        <div className="relative z-20 p-3 bg-white dark:bg-ink-900 border-b border-cream-100 dark:border-ink-800 shrink-0">
+        {/* Search & Map Toolbar (z-[1100] > Leaflet .leaflet-pane 400-1000) */}
+        <div className="relative z-[1100] p-3 bg-white dark:bg-ink-900 border-b border-cream-100 dark:border-ink-800 shrink-0 overflow-visible">
           <div className="flex items-center gap-2">
             {/* Search Input Container with Relative Wrapper for Floating Dropdown */}
             <div ref={searchWrapperRef} className="flex-1 relative">
@@ -542,7 +542,7 @@ export function MapLocationPicker({
 
               {/* Floating Autocomplete Suggestions Dropdown */}
               {showSuggestions && (
-                <div className="absolute left-0 right-0 top-full mt-1.5 z-[1000] bg-white dark:bg-ink-900 border border-cream-200 dark:border-ink-700 rounded-2xl shadow-2xl p-1.5 max-h-56 overflow-y-auto space-y-1">
+                <div className="absolute left-0 right-0 top-full mt-1.5 z-[1200] bg-white dark:bg-ink-900 border border-cream-200 dark:border-ink-700 rounded-2xl shadow-2xl p-1.5 max-h-56 overflow-y-auto space-y-1">
                   {searchResults.length > 0 ? (
                     searchResults.map((res, i) => (
                       <button

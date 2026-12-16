@@ -10,14 +10,17 @@ use App\Models\CartItem;
 use App\Models\Product;
 use App\Models\User;
 use App\Models\PaymentTransaction;
+use App\Models\StoreSetting;
 use App\Services\EmailService;
 use App\Services\GHNService;
+use App\Services\OrderExpirationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Schema;
 
 class OrderController extends Controller
 {
@@ -104,6 +107,7 @@ class OrderController extends Controller
             'expected_delivery_time' => $order->expected_delivery_time ?? null,
             'status' => $order->order_status,
             'order_status' => $order->order_status,
+            'expires_at' => $order->expires_at ? $order->expires_at->toISOString() : null,
             'cancel_reason' => $order->cancel_reason ?? null,
             'bank_name' => $isAuthorized ? $order->bank_name : null,
             'bank_account_number' => $isAuthorized ? $order->bank_account_number : null,
@@ -129,6 +133,9 @@ class OrderController extends Controller
      */
     public function store(Request $request)
     {
+        // Lazy-expire các đơn online quá hạn 15 phút trước khi kiểm tra tồn kho
+        OrderExpirationService::expireOverdueOrders();
+
         $request->validate([
             'customer_name' => 'required|string|max:255',
             'customer_email' => 'required|email|max:255',
@@ -136,6 +143,8 @@ class OrderController extends Controller
             'shipping_address' => 'required|string|max:500',
             'city' => 'required|string|max:100',
             'payment_method' => 'nullable|string',
+            'to_district_id' => 'nullable|integer|min:1',
+            'to_ward_code' => 'nullable|string|max:50',
             'items' => 'required|array|min:1',
         ]);
 
@@ -160,19 +169,22 @@ class OrderController extends Controller
                 $orderItemsData = [];
                 $inventoryLogs = [];
 
-                // 1. Kiểm tra tồn kho và TRỪ KHO NGUYÊN TỬ (Atomic Conditional Decrement)
+                // 1. Khóa dòng sản phẩm bằng lockForUpdate() và TRỪ KHO NGUYÊN TỬ trong cùng DB::transaction
                 foreach ($request->items as $item) {
                     $productId = $item['product_id'] ?? null;
                     $quantity = max(1, (int) ($item['quantity'] ?? 1));
 
-                    $product = Product::find($productId);
+                    $product = Product::where('id', $productId)->lockForUpdate()->first();
                     if (!$product) {
                         throw new \Exception("Sản phẩm ID #{$productId} không tồn tại trên hệ thống!");
                     }
 
                     $qtyBefore = (int) $product->stock;
+                    if ($qtyBefore < $quantity) {
+                        throw new \Exception("Sản phẩm \"{$product->name}\" vừa hết hàng hoặc không đủ số lượng trong kho!");
+                    }
 
-                    // Atomic update: Chỉ decrement nếu stock >= quantity trong cùng 1 query InnoDB
+                    // Atomic conditional decrement kết hợp lockForUpdate chống trừ âm kho & lệch sổ cái
                     $affected = Product::where('id', $product->id)
                         ->where('stock', '>=', $quantity)
                         ->decrement('stock', $quantity);
@@ -213,11 +225,11 @@ class OrderController extends Controller
                     throw new \Exception('Không có sản phẩm hợp lệ trong đơn hàng');
                 }
 
-                // 2. Kiểm tra và áp dụng Voucher (nếu có)
+                // 2. Kiểm tra và áp dụng Voucher (nếu có) với lockForUpdate chống race condition
                 $discountAmount = 0;
                 $voucherCode = $request->filled('voucher_code') ? strtoupper(trim($request->voucher_code)) : null;
                 if ($voucherCode) {
-                    $voucher = \App\Models\Voucher::where('code', $voucherCode)->first();
+                    $voucher = \App\Models\Voucher::where('code', $voucherCode)->lockForUpdate()->first();
                     if ($voucher) {
                         $check = $voucher->isValid($totalAmount);
                         if (!$check['valid']) {
@@ -242,11 +254,23 @@ class OrderController extends Controller
                     }
                 }
 
-                $finalAmount = max(0, $totalAmount - $discountAmount);
+                // Đọc quy tắc vận chuyển từ DB store_settings (fallback chuẩn 1.000.000đ & 30.000đ)
+                $shippingPolicy = StoreSetting::getShippingPolicy();
+                $freeShippingThreshold = (float) ($shippingPolicy['freeShippingThreshold'] ?? 1000000);
+                $standardShippingFee = (float) ($shippingPolicy['shippingFee'] ?? 30000);
+                $shippingFee = $totalAmount >= $freeShippingThreshold ? 0 : $standardShippingFee;
+                $finalAmount = max(0, $totalAmount - $discountAmount) + $shippingFee;
 
-                // 3. Tạo đơn hàng Order
+                // 3. Tạo đơn hàng Order (Gán expires_at +15 phút cho thanh toán online chờ chuyển khoản)
                 $paymentMethod = $request->input('payment_method', 'cod');
-                $newOrder = Order::create([
+                $isOnlinePending = in_array($paymentMethod, ['vietqr', 'bank_transfer', 'momo'], true);
+                $notes = trim((string) $request->input('notes', ''));
+                if ($request->filled('to_district_id') && $request->filled('to_ward_code')) {
+                    $ghnMeta = '[GHN_DEST:' . (int) $request->to_district_id . ':' . trim((string) $request->to_ward_code) . ']';
+                    $notes = $notes !== '' ? ($notes . ' ' . $ghnMeta) : $ghnMeta;
+                }
+
+                $orderAttributes = [
                     'order_code' => $orderCode,
                     'session_id' => $sessionId,
                     'user_id' => $userId,
@@ -258,11 +282,16 @@ class OrderController extends Controller
                     'payment_method' => $paymentMethod,
                     'payment_status' => 'pending',
                     'total_amount' => $finalAmount,
-                    'shipping_fee' => 0,
+                    'shipping_fee' => $shippingFee,
                     'discount_amount' => $discountAmount,
                     'order_status' => 'pending',
-                    'notes' => $request->input('notes', ''),
-                ]);
+                    'notes' => $notes,
+                ];
+                if (Schema::hasColumn('orders', 'expires_at')) {
+                    $orderAttributes['expires_at'] = $isOnlinePending ? now()->addMinutes(15) : null;
+                }
+
+                $newOrder = Order::create($orderAttributes);
 
                 // 3. Tạo các chi tiết đơn hàng OrderItem
                 foreach ($orderItemsData as $itemData) {
@@ -357,6 +386,15 @@ class OrderController extends Controller
     public function show(Request $request, $id)
     {
         $order = Order::with('items')->where('id', $id)->orWhere('order_code', $id)->firstOrFail();
+
+        // Nếu đơn đang xem đã quá hạn 15 phút thì kích hoạt expire ngay lập tức, còn lại tôn trọng cooldown 45s
+        $isThisOrderOverdue = $order->order_status === 'pending'
+            && $order->payment_status === 'pending'
+            && $order->expires_at !== null
+            && $order->expires_at->isPast();
+        if (OrderExpirationService::expireOverdueOrders($isThisOrderOverdue) > 0 && $isThisOrderOverdue) {
+            $order = $order->fresh('items');
+        }
 
         $currentUser = $this->resolveCurrentUser($request);
         $isAuthorized = false;
@@ -478,28 +516,102 @@ class OrderController extends Controller
         ]);
     }
 
-    public function confirmPayment(Request $request, $id)
+    /**
+     * Khách hàng thông báo đã chuyển khoản VietQR (Bắt buộc auth.token + throttle + chủ đơn/Admin, KHÔNG tự đổi payment_status)
+     */
+    public function notifyTransfer(Request $request, $id)
     {
-        $order = Order::where('id', $id)->orWhere('order_code', $id)->firstOrFail();
+        OrderExpirationService::expireOverdueOrders();
 
-        // 1. Kiểm tra tính toàn vẹn trạng thái (State machine guard)
-        if ($order->order_status === 'cancelled') {
+        $currentUser = $request->user() ?: $this->resolveCurrentUser($request);
+        if (!$currentUser) {
             return response()->json([
-                'message' => 'Không thể xác nhận thanh toán cho đơn hàng đã bị hủy.',
+                'message' => 'Unauthorized: Vui lòng đăng nhập để thông báo chuyển khoản.',
+            ], 401);
+        }
+
+        $order = Order::with('items')->where('id', $id)->orWhere('order_code', $id)->firstOrFail();
+
+        $isAuthorized = ($currentUser->role === 'admin')
+            || (!empty($order->user_id) && (int) $currentUser->id === (int) $order->user_id)
+            || (strcasecmp((string) $currentUser->email, (string) $order->customer_email) === 0);
+
+        if (!$isAuthorized) {
+            return response()->json([
+                'message' => 'Bạn không có quyền thao tác trên đơn hàng này.',
+            ], 403);
+        }
+
+        if (in_array($order->order_status, ['cancelled', 'returned', 'refund_pending'], true)) {
+            return response()->json([
+                'message' => 'Đơn hàng này đã bị hủy hoặc đang trong quy trình hoàn trả.',
+                'order' => $this->formatOrder($order, true),
             ], 422);
         }
 
-        if (in_array($order->payment_status, ['completed', 'paid'], true)) {
+        if (in_array($order->payment_status, ['paid', 'completed'], true)) {
             return response()->json([
-                'message' => 'Đơn hàng này đã được xác nhận thanh toán trước đó.',
-                'order' => $this->formatOrder($order->fresh('items'), true),
+                'already_paid' => true,
+                'message' => 'Đơn hàng của bạn đã được xác nhận thanh toán thành công!',
+                'order' => $this->formatOrder($order, true),
             ]);
         }
 
+        DB::transaction(function () use ($order) {
+            $locked = Order::where('id', $order->id)->lockForUpdate()->first();
+            if (!$locked || in_array($locked->payment_status, ['paid', 'completed'], true)) {
+                return;
+            }
+
+            $noticeMarker = 'Khách báo đã chuyển khoản VietQR';
+            if (!str_contains((string) $locked->notes, $noticeMarker)) {
+                $timestamp = now()->format('d/m/Y H:i');
+                $noteEntry = "{$noticeMarker} lúc {$timestamp} (Chờ Admin/Webhook đối soát)";
+                $locked->notes = $locked->notes ? ($locked->notes . ' | ' . $noteEntry) : $noteEntry;
+                $locked->save();
+            }
+        });
+
+        return response()->json([
+            'already_paid' => false,
+            'message' => 'Đã ghi nhận thông báo chuyển khoản! Đơn hàng đang chờ hệ thống hoặc Quản trị viên đối soát xác nhận thanh toán.',
+            'order' => $this->formatOrder($order->fresh('items'), true),
+        ]);
+    }
+
+    public function confirmPayment(Request $request, $id)
+    {
         $currentUser = $this->resolveCurrentUser($request);
         $actorNote = $currentUser ? "Admin #{$currentUser->id} ({$currentUser->name})" : "Quản trị viên Hệ thống";
 
-        return DB::transaction(function () use ($order, $actorNote) {
+        $txResult = DB::transaction(function () use ($id, $actorNote) {
+            $order = Order::where('id', $id)->orWhere('order_code', $id)->lockForUpdate()->firstOrFail();
+
+            // 1. Kiểm tra tính toàn vẹn trạng thái sau khi đã khóa dòng (State machine guard)
+            if (
+                in_array($order->order_status, ['cancelled', 'returned', 'refund_pending'], true) ||
+                in_array($order->payment_status, ['refunded', 'refund_pending'], true)
+            ) {
+                return [
+                    'http_status' => 422,
+                    'newly_paid' => false,
+                    'payload' => [
+                        'message' => 'Không thể xác nhận thanh toán cho đơn hàng đã bị hủy hoặc hoàn trả.',
+                    ],
+                ];
+            }
+
+            if (in_array($order->payment_status, ['completed', 'paid'], true)) {
+                return [
+                    'http_status' => 200,
+                    'newly_paid' => false,
+                    'payload' => [
+                        'message' => 'Đơn hàng này đã được xác nhận thanh toán trước đó.',
+                        'order' => $this->formatOrder($order->fresh('items'), true),
+                    ],
+                ];
+            }
+
             $order->payment_status = 'completed';
             if ($order->order_status === 'pending') {
                 $order->order_status = 'shipping'; // Tự động duyệt sang shipping khi thanh toán thành công
@@ -524,48 +636,63 @@ class OrderController extends Controller
 
             Log::info("Payment confirmed for order {$order->id} ({$order->order_code}) by {$actorNote}");
 
-            // Tự động gửi Email xác nhận thanh toán thành công để người dùng yên tâm
+            return [
+                'http_status' => 200,
+                'newly_paid' => true,
+                'order_id' => $order->id,
+            ];
+        });
+
+        if (empty($txResult['newly_paid'])) {
+            return response()->json($txResult['payload'], $txResult['http_status']);
+        }
+
+        // Side effects (Email & GHN) chạy NGOÀI DB::transaction sau khi commit thành công
+        $freshOrder = Order::with(['items.product'])->find($txResult['order_id']);
+        if ($freshOrder) {
             try {
-                EmailService::sendPaymentSuccessNotification($order->fresh(['items.product']));
+                EmailService::sendPaymentSuccessNotification($freshOrder);
             } catch (\Throwable $e) {
                 Log::warning('Send payment success email on confirmPayment failed: ' . $e->getMessage());
             }
 
-            // Tự động tạo vận đơn GHN nếu chưa có
-            if (empty($order->tracking_code)) {
+            if (empty($freshOrder->tracking_code)) {
                 try {
-                    \App\Services\GHNService::createShippingOrder($order);
+                    \App\Services\GHNService::createShippingOrder($freshOrder);
                 } catch (\Throwable $e) {
                     Log::warning('Auto GHN create on confirmPayment failed: ' . $e->getMessage());
                 }
             }
+        }
 
-            return response()->json([
-                'message' => 'Xác nhận thanh toán thành công! Giao dịch đã được đồng bộ và email xác nhận đã được gửi đến quý khách.',
-                'order' => $this->formatOrder($order->fresh('items'), true),
-            ]);
-        });
+        $finalOrder = Order::with('items')->findOrFail($txResult['order_id']);
+
+        return response()->json([
+            'message' => 'Xác nhận thanh toán thành công! Giao dịch đã được đồng bộ và email xác nhận đã được gửi đến quý khách.',
+            'order' => $this->formatOrder($finalOrder, true),
+        ]);
     }
 
     /**
      * MỤC TIÊU 3: HOÀN THIỆN LUỒNG HỦY ĐƠN & TÀI CHÍNH (COD VS ONLINE REFUND_PENDING)
+     * Bọc DB::transaction + lockForUpdate trên Order & Product, chặn tuyệt đối double-restock.
      */
     public function cancelOrder(Request $request, $id)
     {
-        $order = Order::where('id', $id)->orWhere('order_code', $id)->firstOrFail();
+        $orderPreview = Order::where('id', $id)->orWhere('order_code', $id)->firstOrFail();
 
         // 0. KIỂM TRA QUYỀN SỞ HỮU ĐƠN HÀNG (CHỐNG LỖ HỔNG IDOR)
         $currentUser = $this->resolveCurrentUser($request);
         $isAuthorized = false;
 
         if ($currentUser) {
-            $isAuthorized = ($currentUser->role === 'admin') || ((int) $currentUser->id === (int) $order->user_id);
+            $isAuthorized = ($currentUser->role === 'admin') || ((int) $currentUser->id === (int) $orderPreview->user_id);
         }
 
         // Khách vãng lai (không gắn user_id), đối chiếu theo session_id
-        if (!$isAuthorized && empty($order->user_id)) {
+        if (!$isAuthorized && empty($orderPreview->user_id)) {
             $sessionId = $request->header('X-Session-ID') ?: $request->input('session_id');
-            if ($sessionId && $sessionId === $order->session_id) {
+            if ($sessionId && $sessionId === $orderPreview->session_id) {
                 $isAuthorized = true;
             }
         }
@@ -574,8 +701,8 @@ class OrderController extends Controller
         if (!$isAuthorized && $request->filled('verify_key')) {
             $verifyKey = trim($request->input('verify_key'));
             if (
-                strcasecmp($verifyKey, (string) $order->customer_email) === 0 ||
-                $verifyKey === (string) $order->customer_phone
+                strcasecmp($verifyKey, (string) $orderPreview->customer_email) === 0 ||
+                $verifyKey === (string) $orderPreview->customer_phone
             ) {
                 $isAuthorized = true;
             }
@@ -587,28 +714,14 @@ class OrderController extends Controller
             ], 403);
         }
 
-        // 1. Chặn hủy nếu đơn đã hoàn tất giao hàng hoặc đã hủy trước đó
-        if (in_array($order->order_status, ['delivered', 'cancelled'])) {
-            return response()->json([
-                'message' => 'Đơn hàng này đã kết thúc hoặc đã bị hủy trước đó.',
-            ], 400);
-        }
-
-        // 2. Chặn hủy nếu đang giao hàng
-        if (in_array($order->order_status, ['shipping', 'delivering'])) {
-            return response()->json([
-                'message' => 'Đơn hàng đang trong quá trình vận chuyển giao hàng, hệ thống không cho phép Hủy!',
-            ], 400);
-        }
-
         $reason = $request->filled('reason') ? trim($request->input('reason')) : 'Khách hàng yêu cầu hủy đơn';
 
-        // 3. Phân biệt luồng Online đã thanh toán vs Đơn COD
-        $isOnlinePaid = in_array($order->payment_status, ['paid', 'completed']) ||
-            ($order->payment_method !== 'cod' && in_array($order->payment_status, ['paid', 'completed']));
-
-        if ($isOnlinePaid) {
-            // YÊU CẦU: Nhập thông tin tài khoản hoàn tiền
+        // Kiểm tra trước yêu cầu thông tin ngân hàng nếu đơn online đã thanh toán
+        $isOnlinePaidPreview = in_array($orderPreview->payment_status, ['paid', 'completed'], true);
+        if (
+            $isOnlinePaidPreview &&
+            !in_array($orderPreview->order_status, ['delivered', 'completed', 'cancelled', 'refund_pending', 'returned', 'return', 'returning', 'shipping', 'delivering'], true)
+        ) {
             $request->validate([
                 'bank_name' => 'required|string|max:100',
                 'bank_account_number' => 'required|string|max:50',
@@ -618,85 +731,56 @@ class OrderController extends Controller
                 'bank_account_number.required' => 'Vui lòng cung cấp số tài khoản nhận tiền hoàn.',
                 'bank_account_holder.required' => 'Vui lòng cung cấp tên chủ tài khoản nhận tiền hoàn.',
             ]);
-
-            DB::transaction(function () use ($order, $request, $reason, $currentUser) {
-                // Hoàn lại tồn kho cho sản phẩm và ghi nhận sổ cái kho
-                foreach ($order->items as $item) {
-                    $p = Product::find($item->product_id);
-                    if ($p) {
-                        $qtyBefore = (int) $p->stock;
-                        $p->increment('stock', $item->quantity);
-                        $qtyAfter = $qtyBefore + (int) $item->quantity;
-
-                        \App\Models\InventoryMovement::recordMovement(
-                            $p->id,
-                            'cancel_restock',
-                            $qtyBefore,
-                            (int) $item->quantity,
-                            $qtyAfter,
-                            $order->id,
-                            $currentUser?->id,
-                            $currentUser?->name ?? ($order->customer_name ?: 'Khách hàng'),
-                            "Hoàn trả tồn kho do khách hủy đơn #{$order->order_code} (Chờ hoàn tiền). Lý do: {$reason}"
-                        );
-                    }
-                }
-
-                // Chuyển sang refund_pending để Admin duyệt hoàn tiền
-                $order->order_status = 'refund_pending';
-                $order->payment_status = 'refund_pending';
-                $order->bank_name = trim($request->bank_name);
-                $order->bank_account_number = trim($request->bank_account_number);
-                $order->bank_account_holder = trim($request->bank_account_holder);
-                $order->cancel_reason = $reason;
-                $order->notes = ($order->notes ? $order->notes . ' | ' : '') . 'Yêu cầu hoàn tiền về STK: ' . $order->bank_account_number . ' (' . $order->bank_name . ' - ' . $order->bank_account_holder . '). Lý do: ' . $reason;
-                $order->save();
-
-                // Lưu log giao dịch hoàn tiền
-                PaymentTransaction::create([
-                    'order_id' => $order->id,
-                    'gateway' => $order->payment_method ?: 'online',
-                    'amount' => $order->total_amount,
-                    'status' => 'refund_pending',
-                    'message' => "Khách yêu cầu hoàn tiền về STK {$order->bank_account_number} ({$order->bank_name}) - {$order->bank_account_holder}",
-                ]);
-            });
-
-            // Hủy vận đơn GHN nếu có (thực hiện ngoài transaction)
-            if ($order->tracking_code && !str_starts_with($order->tracking_code, '#GHN')) {
-                try {
-                    GHNService::cancelOrder($order->tracking_code);
-                } catch (\Throwable $e) {
-                    Log::warning('Cancel order on GHN failed: ' . $e->getMessage());
-                }
-            }
-
-            try {
-                EmailService::sendOrderStatusUpdated($order->fresh(['items.product']), 'cancelled', "Khách yêu cầu hủy đơn và hoàn tiền về STK {$order->bank_account_number} ({$order->bank_name})");
-            } catch (\Throwable $e) {
-                Log::warning('Send cancel order email failed: ' . $e->getMessage());
-            }
-
-            // Gửi email thông báo cho Ban Quản Trị & Kế toán để đối soát chuyển khoản hoàn tiền
-            try {
-                EmailService::sendAdminRefundRequestAlert($order->fresh(['items.product']), $reason);
-            } catch (\Throwable $e) {
-                Log::warning('Send admin refund request alert email failed: ' . $e->getMessage());
-            }
-
-            return response()->json([
-                'message' => 'Đã tiếp nhận yêu cầu hủy đơn và hoàn tiền! Số lượng sản phẩm đã được hoàn lại kho. Ban quản trị sẽ chuyển khoản hoàn tiền vào số tài khoản của bạn trong 24h.',
-                'order' => $this->formatOrder($order->fresh('items'), true),
-            ]);
         }
 
-        // 4. Nhánh COD hoặc chưa thanh toán: Hủy ngay lập tức trong transaction
-        DB::transaction(function () use ($order, $reason, $currentUser) {
+        // Thực hiện kiểm tra trạng thái, hoàn kho và cập nhật đơn nguyên tử trong DB::transaction + lockForUpdate
+        $txResult = DB::transaction(function () use ($orderPreview, $request, $reason, $currentUser) {
+            $order = Order::with('items')->where('id', $orderPreview->id)->lockForUpdate()->firstOrFail();
+
+            // 1. Chặn hủy lại nếu đơn đã hoàn tất, đã hủy, đang chờ hoàn tiền hoặc đã hoàn hàng (triệt tiêu double-restock)
+            if (
+                in_array($order->order_status, ['delivered', 'completed', 'cancelled', 'refund_pending', 'returned', 'return', 'returning'], true) ||
+                in_array($order->payment_status, ['refund_pending', 'refunded'], true)
+            ) {
+                return [
+                    'http_status' => 400,
+                    'cancelled' => false,
+                    'payload' => [
+                        'message' => 'Đơn hàng này đã kết thúc, đã bị hủy hoặc đang trong quy trình hoàn tiền trước đó.',
+                    ],
+                ];
+            }
+
+            // 2. Chặn hủy nếu đang giao hàng
+            if (in_array($order->order_status, ['shipping', 'delivering'], true)) {
+                return [
+                    'http_status' => 400,
+                    'cancelled' => false,
+                    'payload' => [
+                        'message' => 'Đơn hàng đang trong quá trình vận chuyển giao hàng, hệ thống không cho phép Hủy!',
+                    ],
+                ];
+            }
+
+            $isOnlinePaid = in_array($order->payment_status, ['paid', 'completed'], true);
+
+            // Nếu chuyển trạng thái từ unpaid sang paid đúng lúc race condition mà thiếu thông tin bank
+            if ($isOnlinePaid && (!$request->filled('bank_name') || !$request->filled('bank_account_number') || !$request->filled('bank_account_holder'))) {
+                return [
+                    'http_status' => 422,
+                    'cancelled' => false,
+                    'payload' => [
+                        'message' => 'Đơn hàng đã thanh toán trực tuyến, vui lòng cung cấp đầy đủ thông tin tài khoản ngân hàng để nhận tiền hoàn.',
+                    ],
+                ];
+            }
+
+            // Hoàn tồn kho với lockForUpdate trên từng Product
             foreach ($order->items as $item) {
-                $p = Product::find($item->product_id);
+                $p = Product::where('id', $item->product_id)->lockForUpdate()->first();
                 if ($p) {
                     $qtyBefore = (int) $p->stock;
-                    $p->increment('stock', $item->quantity);
+                    $p->increment('stock', (int) $item->quantity);
                     $qtyAfter = $qtyBefore + (int) $item->quantity;
 
                     \App\Models\InventoryMovement::recordMovement(
@@ -708,17 +792,52 @@ class OrderController extends Controller
                         $order->id,
                         $currentUser?->id,
                         $currentUser?->name ?? ($order->customer_name ?: 'Khách hàng'),
-                        "Hoàn trả tồn kho do khách hủy đơn #{$order->order_code}. Lý do: {$reason}"
+                        $isOnlinePaid
+                            ? "Hoàn trả tồn kho do khách hủy đơn #{$order->order_code} (Chờ hoàn tiền). Lý do: {$reason}"
+                            : "Hoàn trả tồn kho do khách hủy đơn #{$order->order_code}. Lý do: {$reason}"
                     );
                 }
             }
 
-            $order->order_status = 'cancelled';
-            $order->cancel_reason = $reason;
-            $order->notes = ($order->notes ? $order->notes . ' | ' : '') . 'Lý do hủy: ' . $reason;
-            $order->save();
+            if ($isOnlinePaid) {
+                $order->order_status = 'refund_pending';
+                $order->payment_status = 'refund_pending';
+                $order->bank_name = trim((string) $request->bank_name);
+                $order->bank_account_number = trim((string) $request->bank_account_number);
+                $order->bank_account_holder = trim((string) $request->bank_account_holder);
+                $order->cancel_reason = $reason;
+                $order->notes = ($order->notes ? $order->notes . ' | ' : '') . 'Yêu cầu hoàn tiền về STK: ' . $order->bank_account_number . ' (' . $order->bank_name . ' - ' . $order->bank_account_holder . '). Lý do: ' . $reason;
+                $order->save();
+
+                PaymentTransaction::create([
+                    'order_id' => $order->id,
+                    'gateway' => $order->payment_method ?: 'online',
+                    'amount' => $order->total_amount,
+                    'status' => 'refund_pending',
+                    'message' => "Khách yêu cầu hoàn tiền về STK {$order->bank_account_number} ({$order->bank_name}) - {$order->bank_account_holder}",
+                ]);
+            } else {
+                $order->order_status = 'cancelled';
+                $order->cancel_reason = $reason;
+                $order->notes = ($order->notes ? $order->notes . ' | ' : '') . 'Lý do hủy: ' . $reason;
+                $order->save();
+            }
+
+            return [
+                'http_status' => 200,
+                'cancelled' => true,
+                'is_online_paid' => $isOnlinePaid,
+                'order_id' => $order->id,
+            ];
         });
 
+        if (empty($txResult['cancelled'])) {
+            return response()->json($txResult['payload'], $txResult['http_status']);
+        }
+
+        $order = Order::with(['items.product'])->findOrFail($txResult['order_id']);
+
+        // Hủy vận đơn GHN nếu có (thực hiện ngoài transaction)
         if ($order->tracking_code && !str_starts_with($order->tracking_code, '#GHN')) {
             try {
                 GHNService::cancelOrder($order->tracking_code);
@@ -727,15 +846,34 @@ class OrderController extends Controller
             }
         }
 
+        if (!empty($txResult['is_online_paid'])) {
+            try {
+                EmailService::sendOrderStatusUpdated($order, 'cancelled', "Khách yêu cầu hủy đơn và hoàn tiền về STK {$order->bank_account_number} ({$order->bank_name})");
+            } catch (\Throwable $e) {
+                Log::warning('Send cancel order email failed: ' . $e->getMessage());
+            }
+
+            try {
+                EmailService::sendAdminRefundRequestAlert($order, $reason);
+            } catch (\Throwable $e) {
+                Log::warning('Send admin refund request alert email failed: ' . $e->getMessage());
+            }
+
+            return response()->json([
+                'message' => 'Đã tiếp nhận yêu cầu hủy đơn và hoàn tiền! Số lượng sản phẩm đã được hoàn lại kho. Ban quản trị sẽ chuyển khoản hoàn tiền vào số tài khoản của bạn trong 24h.',
+                'order' => $this->formatOrder($order, true),
+            ]);
+        }
+
         try {
-            EmailService::sendOrderStatusUpdated($order->fresh(['items.product']), 'cancelled', $reason);
+            EmailService::sendOrderStatusUpdated($order, 'cancelled', $reason);
         } catch (\Throwable $e) {
             Log::warning('Send cancel order email failed: ' . $e->getMessage());
         }
 
         return response()->json([
             'message' => 'Đã hủy đơn hàng thành công! Số lượng sản phẩm đã được hoàn lại kho.',
-            'order' => $this->formatOrder($order->fresh('items'), true),
+            'order' => $this->formatOrder($order, true),
         ]);
     }
 

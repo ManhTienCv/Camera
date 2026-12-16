@@ -22,6 +22,7 @@ import {
   CreditCard,
   Building,
   Sparkles,
+  QrCode,
   X,
   Check,
 } from 'lucide-react';
@@ -306,6 +307,14 @@ export const AdminFinanceTab: React.FC = () => {
       label: 'Ví MoMo',
       badge: 'bg-pink-100 text-pink-800 dark:bg-pink-950/70 dark:text-pink-300 border-pink-300',
     },
+    vietqr: {
+      label: 'VietQR 24/7',
+      badge: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border-emerald-300',
+    },
+    bank_transfer: {
+      label: 'VietQR 24/7',
+      badge: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border-emerald-300',
+    },
     unknown: {
       label: 'Chưa xác định',
       badge: 'bg-cream-200 text-ink-700 dark:bg-ink-800 dark:text-cream-300 border-cream-300',
@@ -459,6 +468,7 @@ export const AdminFinanceTab: React.FC = () => {
               <option value="">-- Tất cả cổng --</option>
               <option value="cod">COD (Thanh toán khi nhận hàng)</option>
               <option value="momo">Ví điện tử MoMo</option>
+              <option value="vietqr">Chuyển khoản VietQR 24/7</option>
               <option value="unknown">Chưa xác định</option>
             </select>
           </div>
@@ -582,8 +592,8 @@ export const AdminFinanceTab: React.FC = () => {
                     </div>
 
                     {/* Breakdown by Payment Gateway */}
-                    <div className="pt-2 grid grid-cols-2 gap-2.5 border-t border-cream-200/80 dark:border-ink-800/80">
-                      <div className="bg-amber-50/80 dark:bg-amber-950/25 p-3 rounded-2xl border border-amber-200/70 dark:border-amber-800/50 shadow-2xs">
+                    <div className="pt-2 grid grid-cols-1 sm:grid-cols-3 gap-2.5 border-t border-cream-200/80 dark:border-ink-800/80">
+                      <div className="bg-amber-50/80 dark:bg-amber-950/25 p-3 rounded-2xl border border-amber-200/70 dark:border-amber-800/50 shadow-2xs min-w-0">
                         <span className="text-[10px] text-amber-800 dark:text-amber-400 block uppercase font-bold tracking-wider">Thu qua COD</span>
                         <p className="text-sm font-bold text-ink-900 dark:text-cream-50 truncate mt-0.5 font-mono">
                           {formatCurrency(summaryData?.methodTotals?.cod?.total_amount || 0)}
@@ -592,13 +602,22 @@ export const AdminFinanceTab: React.FC = () => {
                           {summaryData?.methodTotals?.cod?.order_count || 0} đơn
                         </span>
                       </div>
-                      <div className="bg-pink-50/80 dark:bg-pink-950/25 p-3 rounded-2xl border border-pink-200/70 dark:border-pink-800/50 shadow-2xs">
+                      <div className="bg-pink-50/80 dark:bg-pink-950/25 p-3 rounded-2xl border border-pink-200/70 dark:border-pink-800/50 shadow-2xs min-w-0">
                         <span className="text-[10px] text-pink-800 dark:text-pink-400 block uppercase font-bold tracking-wider">Thu qua MoMo</span>
                         <p className="text-sm font-bold text-ink-900 dark:text-cream-50 truncate mt-0.5 font-mono">
                           {formatCurrency(summaryData?.methodTotals?.momo?.total_amount || 0)}
                         </p>
                         <span className="text-[11px] text-pink-700/80 dark:text-pink-400/80 font-medium">
                           {summaryData?.methodTotals?.momo?.order_count || 0} đơn
+                        </span>
+                      </div>
+                      <div className="bg-emerald-50/80 dark:bg-emerald-950/25 p-3 rounded-2xl border border-emerald-200/70 dark:border-emerald-800/50 shadow-2xs min-w-0">
+                        <span className="text-[10px] text-emerald-800 dark:text-emerald-400 block uppercase font-bold tracking-wider">Thu qua VietQR</span>
+                        <p className="text-sm font-bold text-ink-900 dark:text-cream-50 truncate mt-0.5 font-mono">
+                          {formatCurrency(summaryData?.methodTotals?.vietqr?.total_amount || 0)}
+                        </p>
+                        <span className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80 font-medium">
+                          {summaryData?.methodTotals?.vietqr?.order_count || 0} đơn
                         </span>
                       </div>
                     </div>
@@ -812,10 +831,19 @@ export const AdminFinanceTab: React.FC = () => {
                                 Đã kết thúc
                               </span>
                             )
-                          ) : (
+                          ) : order.gateway === 'vietqr' || order.gateway === 'bank_transfer' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-900/50 shadow-2xs">
+                              <QrCode size={11} className="text-emerald-500" />
+                              Tự động VietQR
+                            </span>
+                          ) : order.gateway === 'momo' ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-pink-50 dark:bg-pink-950/40 text-pink-700 dark:text-pink-300 border border-pink-200/80 dark:border-pink-900/50 shadow-2xs">
                               <Sparkles size={11} className="text-pink-500" />
                               Tự động MoMo
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-cream-100 dark:bg-ink-800 text-ink-600 dark:text-cream-300 border border-cream-200 dark:border-ink-700 shadow-2xs">
+                              Đối soát hệ thống
                             </span>
                           )}
                         </td>

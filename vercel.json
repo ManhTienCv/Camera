@@ -16,6 +16,10 @@
       "destination": "https://camera-pihq.onrender.com/storage/$1"
     },
     {
+      "source": "/uploads/(.*)",
+      "destination": "https://camera-pihq.onrender.com/uploads/$1"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

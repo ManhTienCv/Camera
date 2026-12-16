@@ -9,6 +9,11 @@ export const authApi = {
       body: JSON.stringify(data),
     }),
 
+  logout: () =>
+    request<{ message: string }>('/auth/logout', {
+      method: 'POST',
+    }),
+
   register: (data: { email: string; password: string; fullName: string; phone?: string }) =>
     request<AuthResponse>('/auth/register', {
       method: 'POST',
@@ -164,9 +169,26 @@ export const authApi = {
     return userData;
   },
 
-  adminLogout: () => {
-    localStorage.removeItem('camera_admin_token');
-    localStorage.removeItem('camera_admin_user');
+  adminLogout: async () => {
+    const adminToken = localStorage.getItem('camera_admin_token');
+    try {
+      if (adminToken) {
+        await fetch(`${API_BASE}/auth/logout`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'Authorization': `Bearer ${adminToken}`,
+          },
+        });
+      }
+    } catch {
+      // Bỏ qua lỗi mạng khi đăng xuất, luôn dọn phiên phía client trong finally
+    } finally {
+      localStorage.removeItem('camera_admin_token');
+      localStorage.removeItem('camera_admin_user');
+      apiCache.clear();
+    }
   },
 
   clearCache: () => {

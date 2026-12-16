@@ -520,20 +520,24 @@ export const AdminReportsTab: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    paginatedCategory.map((item, idx) => {
-                      const totalCatRev = categoryRevenue.reduce((acc, cur) => acc + (cur.total_revenue || 0), 0);
-                      const sharePct = totalCatRev > 0 ? Math.round((item.total_revenue / totalCatRev) * 100) : 0;
+                    paginatedCategory.map((item: any, idx) => {
+                      const totalCatRev = categoryRevenue.reduce<number>(
+                        (acc, cur: any) => acc + Number(cur?.total_revenue || 0),
+                        0
+                      );
+                      const itemRev = Number(item?.total_revenue || 0);
+                      const sharePct = totalCatRev > 0 ? Math.round((itemRev / totalCatRev) * 100) : 0;
 
                       return (
                         <tr key={idx} className="hover:bg-cream-50/50 dark:hover:bg-ink-800/40 transition-colors">
                           <td className="py-3.5 px-6 font-semibold text-ink-900 dark:text-cream-50">
-                            {item.category_name || `Danh mục #${item.category_id}`}
+                            {item?.category_name || `Danh mục #${item?.category_id}`}
                           </td>
                           <td className="py-3.5 px-6 text-right font-mono text-ink-700 dark:text-ink-300">
-                            {item.total_qty.toLocaleString('vi-VN')}
+                            {Number(item?.total_qty || 0).toLocaleString('vi-VN')}
                           </td>
                           <td className="py-3.5 px-6 text-right font-bold text-accent-600 dark:text-accent-400 font-mono">
-                            {formatCurrency(item.total_revenue)}
+                            {formatCurrency(itemRev)}
                           </td>
                           <td className="py-3.5 px-6 text-right">
                             <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-cream-100 dark:bg-ink-800 text-ink-700 dark:text-ink-300 font-mono">
@@ -779,7 +783,7 @@ export const AdminReportsTab: React.FC = () => {
                   return (
                     <div
                       key={idx}
-                      className="flex-1 flex flex-col items-center group relative cursor-pointer"
+                      className="flex-1 h-full flex flex-col items-center justify-end group relative cursor-pointer"
                     >
                       {/* Tooltip */}
                       <div className="absolute bottom-full mb-2 hidden group-hover:block bg-ink-900 dark:bg-ink-800 text-white text-[10px] py-1 px-2.5 rounded-lg whitespace-nowrap z-20 shadow-lg pointer-events-none border border-ink-700">
@@ -817,7 +821,7 @@ export const AdminReportsTab: React.FC = () => {
                   return (
                     <div
                       key={idx}
-                      className="flex-1 flex flex-col items-center group relative cursor-pointer"
+                      className="flex-1 h-full flex flex-col items-center justify-end group relative cursor-pointer"
                     >
                       <div className="absolute bottom-full mb-2 hidden group-hover:block bg-ink-900 dark:bg-ink-800 text-white text-[10px] py-1 px-2.5 rounded-lg whitespace-nowrap z-20 shadow-lg pointer-events-none border border-ink-700">
                         <p className="font-bold text-cream-100">Tháng {chartsData.revMonthLabels[idx]}</p>

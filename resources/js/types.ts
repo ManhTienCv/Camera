@@ -34,6 +34,7 @@ export interface Product {
   features: string[];
   rating: number;
   review_count: number;
+  sales_count?: number;
   stock: number;
   is_featured: boolean;
   is_new: boolean;
@@ -78,6 +79,7 @@ export interface Order {
   expected_delivery_time?: string;
   status: string;
   order_status?: string;
+  expires_at?: string | null;
   cancel_reason?: string;
   bank_name?: string;
   bank_account_number?: string;

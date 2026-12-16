@@ -14,6 +14,7 @@ import {
   Users,
   MessageSquare,
   Ticket,
+  X,
 } from 'lucide-react';
 import type { Page, User } from '../../types';
 import { GlidingIndicator } from '../ui/GlidingIndicator';
@@ -30,6 +31,8 @@ interface AdminSidebarProps {
   orderCount?: number;
   chatUnreadCount?: number;
   onLogout?: () => void;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 interface AdminNavItem {
@@ -49,13 +52,17 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   orderCount = 0,
   chatUnreadCount = 0,
   onLogout,
+  mobileOpen = false,
+  onCloseMobile,
 }) => {
   const [internalCollapsed, setInternalCollapsed] = useState<boolean>(() => {
     const saved = localStorage.getItem('admin_sidebar_collapsed');
     return saved === 'true';
   });
 
-  const isCollapsed = externalCollapsed !== undefined ? externalCollapsed : internalCollapsed;
+  const desktopCollapsed = externalCollapsed !== undefined ? externalCollapsed : internalCollapsed;
+  // Trên Mobile drawer luôn hiển thị đầy đủ nhãn, chỉ áp dụng thu gọn icon-only trên Desktop
+  const isCollapsed = mobileOpen ? false : desktopCollapsed;
 
   const toggleCollapse = () => {
     const nextState = !isCollapsed;
@@ -101,7 +108,10 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     return (
       <div key={item.id} className="relative group flex items-center">
         <button
-          onClick={() => setActiveTab(item.id)}
+          onClick={() => {
+            setActiveTab(item.id);
+            onCloseMobile?.();
+          }}
           title={isCollapsed ? item.label : undefined}
           className={`relative flex items-center rounded-2xl text-xs sm:text-sm font-medium transition-colors cursor-pointer select-none outline-none ${
             isCollapsed
@@ -152,11 +162,21 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   };
 
   return (
-    <aside
-      className={`bg-white dark:bg-ink-900 text-ink-800 dark:text-cream-100 flex flex-col flex-shrink-0 border-r border-cream-200 dark:border-ink-800 h-screen sticky top-0 select-none overflow-x-hidden transition-all duration-300 ease-in-out z-30 ${
-        isCollapsed ? 'w-[72px]' : 'w-64'
-      }`}
-    >
+    <>
+      {/* Mobile Backdrop Overlay (< md) */}
+      {mobileOpen && (
+        <div
+          onClick={onCloseMobile}
+          className="fixed inset-0 bg-ink-950/50 backdrop-blur-xs z-40 md:hidden transition-opacity"
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        className={`bg-white dark:bg-ink-900 text-ink-800 dark:text-cream-100 flex flex-col flex-shrink-0 border-r border-cream-200 dark:border-ink-800 h-screen select-none overflow-x-hidden transition-all duration-300 ease-in-out fixed inset-y-0 left-0 z-50 w-64 md:sticky md:top-0 md:z-30 md:translate-x-0 ${
+          mobileOpen ? 'translate-x-0 shadow-2xl md:shadow-none' : '-translate-x-full'
+        } ${desktopCollapsed ? 'md:w-[72px]' : 'md:w-64'}`}
+      >
       {/* Top Header */}
       <div
         className={`flex items-center flex-shrink-0 h-16 border-b border-cream-200/80 dark:border-ink-800 transition-all ${
@@ -167,7 +187,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           <div className="relative group flex items-center justify-center">
             <button
               onClick={toggleCollapse}
-              className="w-10 h-10 rounded-2xl flex items-center justify-center text-ink-700 dark:text-cream-300 hover:text-accent-600 dark:hover:text-accent-400 hover:bg-cream-100 dark:hover:bg-ink-800 transition-all active:scale-95 cursor-pointer"
+              className="hidden md:flex w-10 h-10 rounded-2xl items-center justify-center text-ink-700 dark:text-cream-300 hover:text-accent-600 dark:hover:text-accent-400 hover:bg-cream-100 dark:hover:bg-ink-800 transition-all active:scale-95 cursor-pointer"
               aria-label="Mở thanh bên"
               title="Mở thanh bên"
             >
@@ -188,10 +208,24 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
               </div>
             </div>
 
-            <div className="relative group">
+            <div className="flex items-center gap-1 shrink-0">
+              {/* Mobile Close Button */}
+              {onCloseMobile && (
+                <button
+                  type="button"
+                  onClick={onCloseMobile}
+                  className="md:hidden w-8 h-8 rounded-xl flex items-center justify-center text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-cream-100 hover:bg-cream-100 dark:hover:bg-ink-800 transition-all active:scale-95 cursor-pointer"
+                  aria-label="Đóng menu quản trị"
+                >
+                  <X size={18} />
+                </button>
+              )}
+
+              {/* Desktop Collapse Toggle */}
               <button
+                type="button"
                 onClick={toggleCollapse}
-                className="w-8 h-8 rounded-xl flex items-center justify-center text-ink-400 hover:text-ink-900 dark:hover:text-cream-100 hover:bg-cream-100 dark:hover:bg-ink-800 transition-all active:scale-95 cursor-pointer shrink-0"
+                className="hidden md:flex w-8 h-8 rounded-xl items-center justify-center text-ink-400 hover:text-ink-900 dark:hover:text-cream-100 hover:bg-cream-100 dark:hover:bg-ink-800 transition-all active:scale-95 cursor-pointer"
                 aria-label="Thu gọn thanh bên"
                 title="Thu gọn thanh bên"
               >
@@ -293,5 +327,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
         </div>
       )}
     </aside>
+    </>
   );
 };

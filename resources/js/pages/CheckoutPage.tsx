@@ -60,6 +60,40 @@ export function CheckoutPage({ onNavigate }: Props) {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [isVoucherModalOpen, setIsVoucherModalOpen] = useState(false);
+  const [, setSettingsTick] = useState(0);
+
+  // GHN Optional Address Selector (graceful fallback: ẩn hoàn toàn nếu API GHN lỗi/hết hạn token)
+  const [ghnProvinces, setGhnProvinces] = useState<Array<{ ProvinceID: number; ProvinceName: string }>>([]);
+  const [ghnDistricts, setGhnDistricts] = useState<Array<{ DistrictID: number; DistrictName: string }>>([]);
+  const [ghnWards, setGhnWards] = useState<Array<{ WardCode: string; WardName: string }>>([]);
+  const [selectedProvinceId, setSelectedProvinceId] = useState<number | ''>('');
+  const [selectedDistrictId, setSelectedDistrictId] = useState<number | ''>('');
+  const [selectedWardCode, setSelectedWardCode] = useState<string>('');
+  const [loadingGhnDistricts, setLoadingGhnDistricts] = useState(false);
+  const [loadingGhnWards, setLoadingGhnWards] = useState(false);
+
+  useEffect(() => {
+    const handleSettingsUpdated = () => setSettingsTick((t) => t + 1);
+    window.addEventListener('store_settings_updated', handleSettingsUpdated);
+    return () => window.removeEventListener('store_settings_updated', handleSettingsUpdated);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const list = await api.getGhnProvinces();
+        if (active && Array.isArray(list) && list.length > 0) {
+          setGhnProvinces(list);
+        }
+      } catch {
+        // Fallback êm: nếu GHN lỗi hoặc hết hạn token, giữ luồng nhập tay/bản đồ bình thường
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Voucher State
   const [availableVouchers, setAvailableVouchers] = useState<Array<{
@@ -195,6 +229,54 @@ export function CheckoutPage({ onNavigate }: Props) {
     }));
   };
 
+  // GHN Cascading Selection Handlers (tùy chọn, fallback êm nếu API lỗi)
+  const handleSelectGhnProvince = async (provinceIdStr: string) => {
+    const pid = provinceIdStr ? Number(provinceIdStr) : '';
+    setSelectedProvinceId(pid);
+    setSelectedDistrictId('');
+    setSelectedWardCode('');
+    setGhnDistricts([]);
+    setGhnWards([]);
+
+    if (!pid) return;
+    const matchedProvince = ghnProvinces.find((p) => p.ProvinceID === pid);
+    if (matchedProvince) {
+      setForm((prev) => ({ ...prev, city: matchedProvince.ProvinceName }));
+    }
+
+    setLoadingGhnDistricts(true);
+    try {
+      const dists = await api.getGhnDistricts(pid);
+      if (Array.isArray(dists)) {
+        setGhnDistricts(dists);
+      }
+    } catch {
+      setGhnDistricts([]);
+    } finally {
+      setLoadingGhnDistricts(false);
+    }
+  };
+
+  const handleSelectGhnDistrict = async (districtIdStr: string) => {
+    const did = districtIdStr ? Number(districtIdStr) : '';
+    setSelectedDistrictId(did);
+    setSelectedWardCode('');
+    setGhnWards([]);
+
+    if (!did) return;
+    setLoadingGhnWards(true);
+    try {
+      const wards = await api.getGhnWards(did);
+      if (Array.isArray(wards)) {
+        setGhnWards(wards);
+      }
+    } catch {
+      setGhnWards([]);
+    } finally {
+      setLoadingGhnWards(false);
+    }
+  };
+
   const handleSelectSavedAddress = (addr: Address) => {
     setSelectedAddressId(addr.id);
     setForm((prev) => ({
@@ -246,7 +328,7 @@ export function CheckoutPage({ onNavigate }: Props) {
 
   const shippingFee = shippingCalculation.fee;
   const voucherDiscount = appliedVoucher ? appliedVoucher.discount_amount : 0;
-  const total = Math.max(0, subtotal - voucherDiscount + shippingFee);
+  const total = Math.max(0, subtotal - voucherDiscount) + shippingFee;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,6 +352,8 @@ export function CheckoutPage({ onNavigate }: Props) {
         city: form.city,
         payment_method: form.payment,
         voucher_code: appliedVoucher ? appliedVoucher.code : undefined,
+        to_district_id: selectedDistrictId ? Number(selectedDistrictId) : undefined,
+        to_ward_code: selectedWardCode || undefined,
         items: orderItems,
       });
 
@@ -344,7 +428,7 @@ export function CheckoutPage({ onNavigate }: Props) {
   return (
     <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       {/* Breadcrumb & Navigation Header */}
-      <div className="flex items-center justify-between gap-4 mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 mb-4">
         <div className="flex items-center gap-2 text-sm text-ink-400 dark:text-cream-400">
           <button
             onClick={() => {
@@ -413,22 +497,22 @@ export function CheckoutPage({ onNavigate }: Props) {
 
       </div>
 
-      <form onSubmit={handleSubmit} className="grid lg:grid-cols-3 gap-8">
+      <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
         {/* Left Column: Information & Carriers */}
-        <div className="lg:col-span-2 space-y-6">
+        <div className="lg:col-span-2 space-y-6 min-w-0">
           {/* 1. Saved Addresses Selection (if available) */}
           {savedAddresses.length > 0 && (
-            <div className="card p-6 space-y-3">
+            <div className="card p-4 sm:p-6 space-y-3 min-w-0">
               <h2 className="font-display font-semibold text-lg text-ink-800 flex items-center gap-2">
-                <MapPin size={18} className="text-accent-500" />
+                <MapPin size={18} className="text-accent-500 shrink-0" />
                 <span>Sổ địa chỉ đã lưu của bạn</span>
               </h2>
-              <div className="grid sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                 {savedAddresses.map((addr) => (
                   <div
                     key={addr.id}
                     onClick={() => handleSelectSavedAddress(addr)}
-                    className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all ${selectedAddressId === addr.id
+                    className={`p-3.5 rounded-2xl border-2 cursor-pointer transition-all min-w-0 overflow-hidden ${selectedAddressId === addr.id
                       ? 'border-accent-500 bg-accent-50/40 dark:bg-accent-500/10 shadow-2xs'
                       : 'border-cream-200 dark:border-ink-700 hover:border-cream-300 dark:hover:border-ink-600 bg-white dark:bg-ink-800'
                       }`}
@@ -452,15 +536,15 @@ export function CheckoutPage({ onNavigate }: Props) {
           )}
 
           {/* 2. Shipping info with Interactive Map trigger */}
-          <div className="card p-6 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="card p-4 sm:p-6 space-y-4 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display font-semibold text-lg text-ink-800">
                 Thông tin giao hàng
               </h2>
               <button
                 type="button"
                 onClick={() => setIsMapOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-accent-50 text-accent-700 border border-accent-200 rounded-full text-xs font-bold hover:bg-accent-100 transition-colors cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-accent-50 text-accent-700 border border-accent-200 rounded-full text-xs font-bold hover:bg-accent-100 transition-colors cursor-pointer shadow-2xs shrink-0"
               >
                 <Navigation size={13} className="text-accent-500" />
                 <span>Chọn trên Bản Đồ</span>
@@ -468,10 +552,10 @@ export function CheckoutPage({ onNavigate }: Props) {
             </div>
 
             {/* Smart Map Banner Card (Matches Image 1) */}
-            <div className="p-4 bg-accent-50/60 border border-accent-200/80 rounded-2xl flex items-center justify-between gap-3 shadow-2xs">
-              <div className="flex items-start gap-3">
+            <div className="p-3.5 sm:p-4 bg-accent-50/60 border border-accent-200/80 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-2xs min-w-0">
+              <div className="flex items-start gap-3 min-w-0">
 
-                <div>
+                <div className="min-w-0">
                   <h4 className="text-sm text-ink-900 dark:text-cream-50">
                     Chọn vị trí trực tiếp qua Bản đồ 
                   </h4>
@@ -489,7 +573,7 @@ export function CheckoutPage({ onNavigate }: Props) {
             </div>
 
             {/* Form Inputs */}
-            <div className="grid sm:grid-cols-2 gap-4 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 min-w-0">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-ink-700 mb-1">
                   Họ và tên người nhận <span className="text-rose-500">*</span>
@@ -546,6 +630,62 @@ export function CheckoutPage({ onNavigate }: Props) {
                 />
               </div>
 
+              {ghnProvinces.length > 0 && (
+                <div className="sm:col-span-2 p-3.5 rounded-2xl bg-cream-50/80 dark:bg-ink-800/50 border border-cream-200 dark:border-ink-700 space-y-2.5 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-ink-700 dark:text-cream-200 flex items-center gap-1.5">
+                      <Truck size={13} className="text-accent-500 shrink-0" />
+                      Chọn khu vực giao hàng GHN Express (tùy chọn)
+                    </span>
+                    <span className="text-[10px] font-semibold text-ink-400">Giúp đồng bộ vận đơn chính xác</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 min-w-0">
+                    <select
+                      value={selectedProvinceId}
+                      onChange={(e) => handleSelectGhnProvince(e.target.value)}
+                      className="input-field text-xs py-2"
+                    >
+                      <option value="">-- Tỉnh / Thành phố --</option>
+                      {ghnProvinces.map((p) => (
+                        <option key={p.ProvinceID} value={p.ProvinceID}>
+                          {p.ProvinceName}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={selectedDistrictId}
+                      onChange={(e) => handleSelectGhnDistrict(e.target.value)}
+                      disabled={!selectedProvinceId || loadingGhnDistricts}
+                      className="input-field text-xs py-2 disabled:opacity-50"
+                    >
+                      <option value="">
+                        {loadingGhnDistricts ? 'Đang tải quận/huyện...' : '-- Quận / Huyện --'}
+                      </option>
+                      {ghnDistricts.map((d) => (
+                        <option key={d.DistrictID} value={d.DistrictID}>
+                          {d.DistrictName}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={selectedWardCode}
+                      onChange={(e) => setSelectedWardCode(e.target.value)}
+                      disabled={!selectedDistrictId || loadingGhnWards}
+                      className="input-field text-xs py-2 disabled:opacity-50"
+                    >
+                      <option value="">
+                        {loadingGhnWards ? 'Đang tải phường/xã...' : '-- Phường / Xã --'}
+                      </option>
+                      {ghnWards.map((w) => (
+                        <option key={w.WardCode} value={w.WardCode}>
+                          {w.WardName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
               <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-ink-700 mb-1">
                   Địa chỉ chi tiết (Số nhà, tên đường, phường/xã) <span className="text-rose-500">*</span>
@@ -563,19 +703,19 @@ export function CheckoutPage({ onNavigate }: Props) {
           </div>
 
           {/* 3. Shipping Carrier Selection (Chính thức GHN Express) */}
-          <div className="card p-6 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="card p-4 sm:p-6 space-y-4 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display font-semibold text-lg text-ink-800 flex items-center gap-2">
-                <Truck size={18} className="text-accent-500" />
+                <Truck size={18} className="text-accent-500 shrink-0" />
                 <span>Phương thức vận chuyển</span>
               </h2>
-              {subtotal >= (getStoreSettings().freeShippingThreshold || FREE_SHIPPING_THRESHOLD) ? (
-                <span className="px-3 py-1 bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300 rounded-full text-xs font-bold border border-accent-200 dark:border-accent-800">
-                  Miễn phí vận chuyển đơn &gt; {formatCurrency(getStoreSettings().freeShippingThreshold || FREE_SHIPPING_THRESHOLD)}
+              {shippingCalculation.isFree ? (
+                <span className="px-3 py-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 rounded-full text-xs font-bold border border-emerald-200 dark:border-emerald-800">
+                  Miễn phí vận chuyển đơn từ {formatCurrency(shippingCalculation.threshold)}
                 </span>
               ) : (
-                <span className="text-xs text-ink-400">
-                  Đơn từ {formatCurrency(getStoreSettings().freeShippingThreshold || FREE_SHIPPING_THRESHOLD)} được Freeship
+                <span className="text-xs text-ink-500 dark:text-ink-400">
+                  Đơn từ {formatCurrency(shippingCalculation.threshold)} được Freeship (thiếu {formatCurrency(shippingCalculation.remainingForFree)})
                 </span>
               )}
             </div>
@@ -643,8 +783,8 @@ export function CheckoutPage({ onNavigate }: Props) {
         </div>
 
         {/* Right Column: Order Summary */}
-        <div className="lg:col-span-1">
-          <div className="card p-6 sticky top-24 space-y-5">
+        <div className="lg:col-span-1 min-w-0">
+          <div className="card p-4 sm:p-6 sticky top-24 space-y-5 min-w-0">
             <h2 className="font-display font-semibold text-lg text-ink-800">
               Đơn hàng của bạn
             </h2>
@@ -715,8 +855,8 @@ export function CheckoutPage({ onNavigate }: Props) {
                   </button>
                 </div>
               ) : (
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
+                <div className="flex gap-2 min-w-0">
+                  <div className="relative flex-1 min-w-0">
                     <input
                       type="text"
                       value={voucherCodeInput}
@@ -729,7 +869,7 @@ export function CheckoutPage({ onNavigate }: Props) {
                     type="button"
                     onClick={() => handleApplyVoucher()}
                     disabled={voucherLoading || !voucherCodeInput.trim()}
-                    className="px-4 py-2 bg-ink-800 dark:bg-accent-600 hover:bg-accent-500 dark:hover:bg-accent-500 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-40 cursor-pointer shadow-2xs active:scale-95"
+                    className="px-4 py-2 bg-ink-800 dark:bg-accent-600 hover:bg-accent-500 dark:hover:bg-accent-500 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-40 cursor-pointer shadow-2xs active:scale-95 shrink-0"
                   >
                     {voucherLoading ? 'Đang áp dụng...' : 'Áp dụng'}
                   </button>

@@ -5,21 +5,70 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Product;
 use App\Models\Category;
+use App\Models\User;
+use App\Services\ImageUploadService;
+use App\Services\OrderExpirationService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 
 class ProductController extends Controller
 {
+    /**
+     * Xác định xem request hiện tại có mang Bearer Token / phiên của Admin hợp lệ hay không
+     */
+    private function isAdminRequest(Request $request): bool
+    {
+        $user = $request->user();
+        if (!$user && Auth::check()) {
+            $user = Auth::user();
+        }
+        if (!$user) {
+            $authHeader = (string) $request->header('Authorization', '');
+            if (Str::startsWith($authHeader, 'Bearer ')) {
+                $token = trim(Str::substr($authHeader, 7));
+                $user = User::resolveByToken($token);
+            }
+        }
+
+        return $user !== null && $user->role === 'admin';
+    }
+
+    /**
+     * Gắn subquery đếm tổng số lượng đã bán hợp lệ (sales_count), loại trừ đơn hủy/hoàn/đã hoàn tiền
+     */
+    private function applySalesCount($query)
+    {
+        return $query->select('products.*')->selectSub(function ($sub) {
+            $sub->from('order_items')
+                ->join('orders', 'order_items.order_id', '=', 'orders.id')
+                ->whereColumn('order_items.product_id', 'products.id')
+                ->whereNotIn('orders.order_status', ['cancelled', 'returned', 'return', 'returning', 'refund_pending'])
+                ->where(function ($pq) {
+                    $pq->whereNull('orders.payment_status')
+                       ->orWhereNotIn('orders.payment_status', ['refunded', 'refund_pending']);
+                })
+                ->selectRaw('COALESCE(SUM(order_items.quantity), 0)');
+        }, 'sales_count');
+    }
+
     public function index(Request $request)
     {
+        // Lazy-expire các đơn online quá hạn 15 phút (có cooldown 45s tránh tải DB)
+        OrderExpirationService::expireOverdueOrders();
+
         // Tối ưu hóa: Chỉ load category, brandModel, images cho danh sách. Bỏ specs & features nặng
-        $query = Product::with([
+        $query = $this->applySalesCount(Product::with([
             'category:id,name,slug',
             'brandModel:id,name,slug',
             'images:id,product_id,image_url,is_primary,display_order',
-        ]);
+        ]));
 
-        if (!$request->has('include_inactive')) {
+        // Chỉ cho phép include_inactive=1 khi request mang token Admin hợp lệ
+        $canIncludeInactive = $request->boolean('include_inactive') && $this->isAdminRequest($request);
+        if (!$canIncludeInactive) {
             $query->where('status', 'active');
         }
 
@@ -59,9 +108,8 @@ class ProductController extends Controller
                     $query->orderBy('price', 'desc');
                     break;
                 case 'best-seller':
-                    $query->withCount(['orderItems as total_sold' => function ($q) {
-                        $q->select(\Illuminate\Support\Facades\DB::raw('COALESCE(SUM(quantity), 0)'));
-                    }])->orderByDesc('total_sold')->orderByDesc('rating');
+                case 'best_selling':
+                    $query->orderByDesc('sales_count')->orderByDesc('rating');
                     break;
                 case 'rating':
                     $query->orderBy('rating', 'desc');
@@ -88,8 +136,8 @@ class ProductController extends Controller
         $cacheKey = 'products_featured_' . $type;
 
         $products = \Illuminate\Support\Facades\Cache::remember($cacheKey, 300, function () use ($type) {
-            $query = Product::where('status', 'active')
-                ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images:id,product_id,image_url,is_primary,display_order']);
+            $query = $this->applySalesCount(Product::where('status', 'active')
+                ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images:id,product_id,image_url,is_primary,display_order']));
 
             if ($type === 'new') {
                 $query->where('is_new', true);
@@ -134,19 +182,23 @@ class ProductController extends Controller
         $cacheKey = 'products_bestsellers_' . $limit;
 
         $products = \Illuminate\Support\Facades\Cache::remember($cacheKey, 300, function () use ($limit) {
-            // Lấy danh sách ID các sản phẩm bán chạy nhất từ bảng order_items
-            $bestSellerIds = \Illuminate\Support\Facades\DB::table('order_items')
+            // Lấy danh sách ID các sản phẩm bán chạy nhất từ bảng order_items (loại trừ đơn hủy/hoàn)
+            $bestSellerIds = DB::table('order_items')
                 ->join('orders', 'order_items.order_id', '=', 'orders.id')
-                ->where('orders.order_status', '!=', 'cancelled')
-                ->select('order_items.product_id', \Illuminate\Support\Facades\DB::raw('SUM(order_items.quantity) as total_sold'))
+                ->whereNotIn('orders.order_status', ['cancelled', 'returned', 'return', 'returning', 'refund_pending'])
+                ->where(function ($pq) {
+                    $pq->whereNull('orders.payment_status')
+                       ->orWhereNotIn('orders.payment_status', ['refunded', 'refund_pending']);
+                })
+                ->select('order_items.product_id', DB::raw('SUM(order_items.quantity) as total_sold'))
                 ->groupBy('order_items.product_id')
                 ->orderByDesc('total_sold')
                 ->limit($limit)
                 ->pluck('product_id')
                 ->toArray();
 
-            $query = Product::where('status', 'active')
-                ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images:id,product_id,image_url,is_primary,display_order']);
+            $query = $this->applySalesCount(Product::where('status', 'active')
+                ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images:id,product_id,image_url,is_primary,display_order']));
 
             if (!empty($bestSellerIds)) {
                 $idsOrder = implode(',', $bestSellerIds);
@@ -223,44 +275,18 @@ class ProductController extends Controller
 
     public function show($slug)
     {
-        $product = Product::where('slug', $slug)->orWhere('id', $slug)
-            ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images', 'specifications', 'features', 'reviews'])
+        OrderExpirationService::expireOverdueOrders();
+
+        $product = $this->applySalesCount(Product::where('slug', $slug)->orWhere('id', $slug)
+            ->with(['category:id,name,slug', 'brandModel:id,name,slug', 'images', 'specifications', 'features', 'reviews']))
             ->firstOrFail();
 
         return response()->json($this->formatProduct($product));
     }
 
-    private function saveBase64Image(?string $imageData, string $subfolder = 'products'): string
+    private function saveProductImage(?string $imageData, string $subfolder = 'products'): string
     {
-        if (empty($imageData)) {
-            return 'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?auto=format&fit=crop&q=80&w=1000';
-        }
-
-        if (!str_starts_with($imageData, 'data:image/')) {
-            return $imageData;
-        }
-
-        try {
-            if (preg_match('/^data:image\/(\w+);base64,/', $imageData, $type)) {
-                $raw = substr($imageData, strpos($imageData, ',') + 1);
-                $ext = strtolower($type[1]);
-                if ($ext === 'jpeg') $ext = 'jpg';
-                $decoded = base64_decode($raw);
-                if ($decoded !== false) {
-                    $filename = 'prod_' . time() . '_' . Str::random(8) . '.' . $ext;
-                    $dir = public_path("uploads/{$subfolder}");
-                    if (!file_exists($dir)) {
-                        mkdir($dir, 0755, true);
-                    }
-                    file_put_contents($dir . '/' . $filename, $decoded);
-                    return "/uploads/{$subfolder}/" . $filename;
-                }
-            }
-        } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::error('Base64 image save error: ' . $e->getMessage());
-        }
-
-        return $imageData;
+        return ImageUploadService::storeImage($imageData, $subfolder);
     }
 
     // Admin APIs
@@ -277,8 +303,23 @@ class ProductController extends Controller
             'image_url' => 'nullable|string',
         ]);
 
+        try {
+            $imageUrl = $this->saveProductImage($request->image_url, 'products');
+            $savedGalleryUrls = [];
+            if ($request->has('gallery') && is_array($request->gallery)) {
+                foreach ($request->gallery as $gUrl) {
+                    if (!empty($gUrl)) {
+                        $savedGalleryUrls[] = $this->saveProductImage($gUrl, 'products/gallery');
+                    }
+                }
+            }
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['message' => $e->getMessage() ?: 'Không thể lưu hình ảnh sản phẩm.'], 500);
+        }
+
         $slug = Str::slug($request->name) . '-' . Str::random(5);
-        $imageUrl = $this->saveBase64Image($request->image_url);
 
         $brandName = trim($request->input('brand', 'Khác'));
         $brandModel = !empty($brandName) && $brandName !== 'Khác'
@@ -311,18 +352,15 @@ class ProductController extends Controller
             'status' => $request->input('status', 'active'),
         ]);
 
-        // Save gallery images
-        if ($request->has('gallery') && is_array($request->gallery)) {
-            foreach ($request->gallery as $idx => $gUrl) {
-                if (!empty($gUrl)) {
-                    $savedGalleryUrl = $this->saveBase64Image($gUrl, 'products/gallery');
-                    \App\Models\ProductImage::create([
-                        'product_id' => $product->id,
-                        'image_url' => $savedGalleryUrl,
-                        'is_primary' => $idx === 0,
-                        'display_order' => $idx,
-                    ]);
-                }
+        // Save gallery images (đã lưu sẵn lên Cloudinary/public disk ở trên, không bao giờ lưu base64 vào DB)
+        if (!empty($savedGalleryUrls)) {
+            foreach (array_values(array_unique($savedGalleryUrls)) as $idx => $savedGalleryUrl) {
+                \App\Models\ProductImage::create([
+                    'product_id' => $product->id,
+                    'image_url' => $savedGalleryUrl,
+                    'is_primary' => $idx === 0,
+                    'display_order' => $idx,
+                ]);
             }
         } elseif ($imageUrl) {
             \App\Models\ProductImage::create([
@@ -433,26 +471,39 @@ class ProductController extends Controller
             }
         }
         if ($request->has('description')) $product->description = $request->description;
-        if ($request->has('image_url') && !empty($request->image_url)) {
-            $product->image_url = $this->saveBase64Image($request->image_url);
+        try {
+            if ($request->has('image_url') && !empty($request->image_url)) {
+                $product->image_url = $this->saveProductImage($request->image_url, 'products');
+            }
+            $savedGalleryUrls = null;
+            if ($request->has('gallery') && is_array($request->gallery)) {
+                $savedGalleryUrls = [];
+                foreach ($request->gallery as $gUrl) {
+                    if (!empty($gUrl)) {
+                        $savedGalleryUrls[] = $this->saveProductImage($gUrl, 'products/gallery');
+                    }
+                }
+            }
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['message' => $e->getMessage() ?: 'Không thể lưu hình ảnh sản phẩm.'], 500);
         }
+
         if ($request->has('status')) $product->status = $request->status;
 
         $product->save();
 
         // Save gallery images
-        if ($request->has('gallery') && is_array($request->gallery)) {
+        if ($savedGalleryUrls !== null) {
             \App\Models\ProductImage::where('product_id', $product->id)->delete();
-            foreach ($request->gallery as $idx => $gUrl) {
-                if (!empty($gUrl)) {
-                    $savedGalleryUrl = $this->saveBase64Image($gUrl, 'products/gallery');
-                    \App\Models\ProductImage::create([
-                        'product_id' => $product->id,
-                        'image_url' => $savedGalleryUrl,
-                        'is_primary' => $idx === 0,
-                        'display_order' => $idx,
-                    ]);
-                }
+            foreach (array_values(array_unique($savedGalleryUrls)) as $idx => $savedGalleryUrl) {
+                \App\Models\ProductImage::create([
+                    'product_id' => $product->id,
+                    'image_url' => $savedGalleryUrl,
+                    'is_primary' => $idx === 0,
+                    'display_order' => $idx,
+                ]);
             }
         }
 
@@ -528,13 +579,12 @@ class ProductController extends Controller
 
     private function formatProduct(Product $product)
     {
-        $gallery = [];
+        $rawGallery = [];
         if ($product->relationLoaded('images')) {
-            $gallery = $product->images->pluck('image_url')->toArray();
+            $rawGallery = $product->images->pluck('image_url')->toArray();
         }
-        if (empty($gallery) && $product->image_url) {
-            $gallery = [$product->image_url];
-        }
+        $primaryImage = $product->image_url ?: ($rawGallery[0] ?? '');
+        $gallery = array_values(array_unique(array_filter(array_merge([$primaryImage], $rawGallery))));
 
         $specs = [];
         if ($product->relationLoaded('specifications')) {
@@ -558,12 +608,13 @@ class ProductController extends Controller
             'original_price' => $product->original_price ? (float) $product->original_price : null,
             'category_id' => (string) $product->category_id,
             'category_name' => $product->category ? $product->category->name : 'N/A',
-            'image_url' => $product->image_url ?? ($gallery[0] ?? ''),
+            'image_url' => $primaryImage,
             'gallery' => $gallery,
             'specs' => $specs,
             'features' => $features,
             'rating' => (float) $product->rating,
             'review_count' => (int) $product->review_count,
+            'sales_count' => (int) ($product->sales_count ?? 0),
             'stock' => (int) $product->stock,
             'status' => $product->status ?? 'active',
             'is_featured' => (bool) $product->is_featured,

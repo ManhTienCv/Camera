@@ -67,6 +67,14 @@ class GoogleAuthController extends Controller
             return view('auth.google_callback', ['error' => $err]);
         }
 
+        // Xác thực OAuth state một lần để chống tấn công CSRF (OAuth Session Fixation)
+        $state = trim((string) $request->input('state', ''));
+        if ($state === '' || !Cache::pull('google_oauth_state_' . $state)) {
+            return view('auth.google_callback', [
+                'error' => 'Phiên đăng nhập Google không hợp lệ hoặc đã hết hạn (lỗi xác thực state). Vui lòng thử lại.',
+            ]);
+        }
+
         $code = $request->input('code');
         if (!$code) {
             return view('auth.google_callback', ['error' => 'Không nhận được mã xác thực (authorization code) từ Google.']);

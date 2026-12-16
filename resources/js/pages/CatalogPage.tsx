@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { motion } from 'framer-motion';
-import { SlidersHorizontal, ChevronDown, Sparkles, ArrowRight } from 'lucide-react';
+import { SlidersHorizontal, ChevronDown, Sparkles, ArrowRight, X } from 'lucide-react';
 import type { Page, Product, Category } from '../types';
 import { ProductCard } from '../components/ProductCard';
 import { api } from '../lib/api';
@@ -29,8 +29,33 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
   const [selectedCategory, setSelectedCategory] = useState<string | null>(categorySlug || null);
   const [selectedBrands, setSelectedBrands] = useState<string[]>(brand ? [brand] : []);
   const [sort, setSort] = useState<SortOption>('featured');
-  const [, setShowFilters] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
   const [priceRange, setPriceRange] = useState<[number, number]>([0, 200000000]);
+
+  useEffect(() => {
+    if (!showFilters) return;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowFilters(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showFilters]);
+
+  const activeFilterCount =
+    (selectedCategory ? 1 : 0) +
+    selectedBrands.length +
+    (priceRange[0] > 0 || priceRange[1] < 200000000 ? 1 : 0);
+
+  const handleResetAllFilters = () => {
+    setSelectedCategory(null);
+    setSelectedBrands([]);
+    setPriceRange([0, 200000000]);
+  };
 
   useEffect(() => {
     setSelectedCategory(categorySlug || null);
@@ -43,25 +68,32 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
   }, [brand]);
 
   const [allBrands, setAllBrands] = useState<string[]>([]);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+
+  const loadCatalogData = async (bypassCache: boolean = false) => {
+    try {
+      setLoading(true);
+      setFetchError(null);
+      const [prods, bList] = await Promise.all([
+        api.getProducts({ refresh: bypassCache }),
+        api.getBrands().catch(() => []),
+      ]);
+      setProducts(prods || []);
+      if (bList && bList.length > 0) {
+        setAllBrands(bList.map((b) => b.name));
+      }
+    } catch (err: any) {
+      console.error('Failed to load catalog data:', err);
+      setFetchError(
+        err?.message || 'Không thể kết nối tới máy chủ để tải danh sách sản phẩm. Vui lòng thử lại.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    (async () => {
-      try {
-        setLoading(true);
-        const [prods, bList] = await Promise.all([
-          api.getProducts(),
-          api.getBrands().catch(() => []),
-        ]);
-        setProducts(prods || []);
-        if (bList && bList.length > 0) {
-          setAllBrands(bList.map((b) => b.name));
-        }
-      } catch (err) {
-        console.error('Failed to load catalog data:', err);
-      } finally {
-        setLoading(false);
-      }
-    })();
+    loadCatalogData(false);
   }, []);
 
   const brands = useMemo(() => {
@@ -105,7 +137,7 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
         case 'rating':
           return (b.rating || 0) - (a.rating || 0);
         case 'best-seller':
-          return ((b as any).sales_count || 0) - ((a as any).sales_count || 0);
+          return (Number(b.sales_count) || 0) - (Number(a.sales_count) || 0) || (b.rating || 0) - (a.rating || 0);
         case 'newest':
           return (b.is_new ? 1 : 0) - (a.is_new ? 1 : 0) || Number(b.id) - Number(a.id);
         case 'featured':
@@ -124,7 +156,7 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
   };
 
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(9);
+  const [itemsPerPage, setItemsPerPage] = useState(10);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -304,10 +336,17 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
             </p>
             <div className="flex items-center gap-3">
               <button
+                type="button"
                 onClick={() => setShowFilters(true)}
-                className="lg:hidden flex items-center gap-2 px-4 py-2 bg-white dark:bg-ink-900 border border-ink-200 dark:border-ink-700 rounded-xl text-sm font-medium text-ink-800 dark:text-cream-100"
+                className="lg:hidden flex items-center gap-2 px-4 py-2 bg-white dark:bg-ink-900 border border-ink-200 dark:border-ink-700 rounded-xl text-sm font-medium text-ink-800 dark:text-cream-100 cursor-pointer active:scale-95 transition-all"
               >
-                <SlidersHorizontal size={16} /> Lọc
+                <SlidersHorizontal size={16} />
+                <span>Lọc</span>
+                {activeFilterCount > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-accent-500 text-white text-[11px] font-bold flex items-center justify-center">
+                    {activeFilterCount}
+                  </span>
+                )}
               </button>
               <div className="relative">
                 <select
@@ -335,6 +374,22 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
                   <div className="h-4 bg-cream-200 rounded w-1/2" />
                 </div>
               ))}
+            </div>
+          ) : fetchError ? (
+            <div className="card p-10 text-center space-y-4 border-rose-200 dark:border-rose-900/60">
+              <p className="font-bold text-base text-rose-700 dark:text-rose-300">
+                Không thể tải danh sách sản phẩm
+              </p>
+              <p className="text-sm text-ink-500 dark:text-ink-400 max-w-md mx-auto">
+                {fetchError}
+              </p>
+              <button
+                type="button"
+                onClick={() => loadCatalogData(true)}
+                className="btn-accent px-6 py-2.5 text-sm font-bold cursor-pointer"
+              >
+                Thử lại
+              </button>
             </div>
           ) : filtered.length === 0 ? (
             <div className="card p-12 text-center">
@@ -377,9 +432,9 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
                         }}
                         className="px-2 py-1 bg-white border border-cream-200 rounded-lg text-xs font-bold text-ink-800 focus:outline-none focus:border-accent-500 cursor-pointer shadow-2xs"
                       >
-                        <option value={9}>9 sản phẩm / trang</option>
-                        <option value={12}>12 sản phẩm / trang</option>
-                        <option value={24}>24 sản phẩm / trang</option>
+                        <option value={10}>10 sản phẩm / trang</option>
+                        <option value={20}>20 sản phẩm / trang</option>
+                        <option value={30}>30 sản phẩm / trang</option>
                       </select>
                     </div>
                   </div>
@@ -432,6 +487,154 @@ export function CatalogPage({ onNavigate, categories, categorySlug, brand }: Pro
           )}
         </div>
       </div>
+
+      {/* Mobile Filter Drawer (lg:hidden) */}
+      {showFilters && (
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bộ lọc sản phẩm"
+        >
+          {/* Backdrop */}
+          <div
+            className="fixed inset-0 bg-ink-950/50 backdrop-blur-xs transition-opacity"
+            onClick={() => setShowFilters(false)}
+          />
+
+          {/* Slide-over Panel */}
+          <div className="relative z-10 w-full max-w-[340px] h-full bg-white dark:bg-ink-900 shadow-2xl flex flex-col border-l border-cream-200 dark:border-ink-800 animate-fade-in">
+            {/* Drawer Header */}
+            <div className="flex items-center justify-between px-5 py-4 border-b border-cream-200 dark:border-ink-800 shrink-0">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal size={18} className="text-accent-500" />
+                <h2 className="font-display font-bold text-base text-ink-900 dark:text-cream-50">
+                  Bộ lọc sản phẩm
+                </h2>
+                {activeFilterCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-accent-50 dark:bg-accent-950/60 text-accent-600 dark:text-accent-400 text-xs font-bold">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFilters(false)}
+                className="w-8 h-8 rounded-xl flex items-center justify-center text-ink-500 hover:text-ink-900 dark:text-ink-400 dark:hover:text-cream-100 hover:bg-cream-100 dark:hover:bg-ink-800 cursor-pointer"
+                aria-label="Đóng bộ lọc"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Drawer Scrollable Body */}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
+              {/* 1. Danh mục */}
+              <div>
+                <h3 className="font-display font-semibold text-sm text-ink-800 dark:text-cream-100 mb-3">
+                  Danh mục
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory(null)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                      !selectedCategory
+                        ? 'bg-ink-900 dark:bg-accent-500 text-white border-transparent'
+                        : 'bg-cream-50 dark:bg-ink-800 text-ink-700 dark:text-cream-200 border-cream-200 dark:border-ink-700'
+                    }`}
+                  >
+                    Tất cả
+                  </button>
+                  {safeCategories.map((cat) => (
+                    <button
+                      type="button"
+                      key={cat.id}
+                      onClick={() => setSelectedCategory(cat.slug)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                        selectedCategory === cat.slug
+                          ? 'bg-ink-900 dark:bg-accent-500 text-white border-transparent'
+                          : 'bg-cream-50 dark:bg-ink-800 text-ink-700 dark:text-cream-200 border-cream-200 dark:border-ink-700'
+                      }`}
+                    >
+                      {cat.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 2. Thương hiệu */}
+              <div className="pt-4 border-t border-cream-200 dark:border-ink-800">
+                <h3 className="font-display font-semibold text-sm text-ink-800 dark:text-cream-100 mb-3">
+                  Thương hiệu
+                </h3>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {brands.length === 0 ? (
+                    <p className="text-xs text-ink-400 col-span-2">Đang cập nhật thương hiệu...</p>
+                  ) : (
+                    brands.map((brandItem) => (
+                      <label key={brandItem} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selectedBrands.includes(brandItem)}
+                          onChange={() => toggleBrand(brandItem)}
+                          className="w-4 h-4 rounded border-ink-300 dark:border-ink-700 text-accent-500 focus:ring-accent-400 cursor-pointer shrink-0"
+                        />
+                        <span className="text-sm text-ink-700 dark:text-cream-200 truncate">{brandItem}</span>
+                      </label>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* 3. Khoảng giá */}
+              <div className="pt-4 border-t border-cream-200 dark:border-ink-800">
+                <h3 className="font-display font-semibold text-sm text-ink-800 dark:text-cream-100 mb-3">
+                  Khoảng giá
+                </h3>
+                <div className="space-y-2.5">
+                  {[
+                    { label: 'Tất cả mức giá', min: 0, max: 200000000 },
+                    { label: 'Dưới 25 triệu', min: 0, max: 25000000 },
+                    { label: '25 - 50 triệu', min: 25000000, max: 50000000 },
+                    { label: '50 - 70 triệu', min: 50000000, max: 70000000 },
+                    { label: 'Trên 70 triệu', min: 70000000, max: 200000000 },
+                  ].map((range) => (
+                    <label key={range.label} className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="mobile-price"
+                        checked={priceRange[0] === range.min && priceRange[1] === range.max}
+                        onChange={() => setPriceRange([range.min, range.max])}
+                        className="w-4 h-4 border-ink-300 dark:border-ink-700 text-accent-500 focus:ring-accent-400 cursor-pointer"
+                      />
+                      <span className="text-sm text-ink-700 dark:text-cream-200">{range.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Drawer Footer */}
+            <div className="p-4 border-t border-cream-200 dark:border-ink-800 bg-cream-50/80 dark:bg-ink-950/60 flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={handleResetAllFilters}
+                className="flex-1 py-2.5 px-3 rounded-xl border border-ink-200 dark:border-ink-700 bg-white dark:bg-ink-800 text-xs font-bold text-ink-700 dark:text-cream-200 cursor-pointer active:scale-98"
+              >
+                Xóa bộ lọc
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFilters(false)}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-accent-500 hover:bg-accent-600 text-white text-xs font-bold shadow-xs cursor-pointer active:scale-98"
+              >
+                Áp dụng ({filtered.length})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

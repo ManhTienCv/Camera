@@ -260,10 +260,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
-    localStorage.removeItem('camera_auth_token');
-    localStorage.removeItem('camera_auth_user');
-    setUser(null);
-    window.dispatchEvent(new CustomEvent('camerahub_logout'));
+    const token = localStorage.getItem('camera_auth_token');
+    const clearClientSession = () => {
+      localStorage.removeItem('camera_auth_token');
+      localStorage.removeItem('camera_auth_user');
+      api.clearCache();
+      setUser(null);
+      window.dispatchEvent(new CustomEvent('camerahub_logout'));
+    };
+
+    if (!token) {
+      clearClientSession();
+      return;
+    }
+
+    api
+      .logout()
+      .catch(() => {
+        // Bỏ qua lỗi mạng khi đăng xuất, luôn đảm bảo dọn token ở client
+      })
+      .finally(() => {
+        clearClientSession();
+      });
   };
 
   return (
