@@ -3,6 +3,7 @@ import { MessageSquare, X, Send, Headphones, Sparkles, User as UserIcon, Loader2
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { api } from '../lib/api';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import type { ChatMessage, Page } from '../types';
 
 interface LiveChatWidgetProps {
@@ -121,16 +122,13 @@ export const LiveChatWidget: React.FC<LiveChatWidgetProps> = ({ onNavigate }) =>
     }
   }, [isOpen, user]);
 
-  // Polling every 3 seconds while popup is open (Lab 07 requirement)
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const interval = setInterval(() => {
-      loadMessages(true);
-    }, 3000);
-
-    return () => clearInterval(interval);
-  }, [isOpen]);
+  // Polling mỗi 8 giây CHỈ khi popup đang mở và tab đang hiển thị (dừng khi tab ẩn)
+  useVisibilityPolling(
+    async () => {
+      await loadMessages(true);
+    },
+    { enabled: isOpen, intervalMs: 8000 }
+  );
 
   useEffect(() => {
     if (isOpen && isNearBottom()) {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, ShoppingBag, Shield } from 'lucide-react';
+import { Home, ShoppingBag, Shield, type LucideIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { Page } from '../types';
 import { GlidingIndicator } from './ui/GlidingIndicator';
@@ -7,7 +7,7 @@ import { GlidingIndicator } from './ui/GlidingIndicator';
 export interface NavItem {
   id: string;
   label: string;
-  icon: React.ComponentType<{ size: number; className?: string }>;
+  icon: LucideIcon;
   page: Page;
   badge?: string;
   isExternal?: boolean;

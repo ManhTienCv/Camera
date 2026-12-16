@@ -14,6 +14,7 @@ import {
 import type { Product, Category, Order, Page, User } from '../types';
 import { api } from '../lib/api';
 import { useToast } from '../context/ToastContext';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 
 import { AdminSidebar, type AdminTab } from '../components/admin/AdminSidebar';
 import { AdminHeader } from '../components/admin/AdminHeader';
@@ -250,19 +251,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
     } catch (_) {}
   };
 
+  useVisibilityPolling(fetchChatUnreadCount, {
+    enabled: Boolean(adminUser && adminUser.role === 'admin'),
+    intervalMs: activeTab === 'chat' ? 10000 : 30000,
+    immediate: true,
+  });
+
   useEffect(() => {
     if (!adminUser || adminUser.role !== 'admin') return;
 
-    fetchChatUnreadCount();
-    const interval = setInterval(fetchChatUnreadCount, 5000);
-
     const handleChatUpdate = () => {
-      fetchChatUnreadCount();
+      void fetchChatUnreadCount();
     };
     window.addEventListener('camera_admin_chat_updated', handleChatUpdate);
 
     return () => {
-      clearInterval(interval);
       window.removeEventListener('camera_admin_chat_updated', handleChatUpdate);
     };
   }, [adminUser]);
@@ -314,19 +317,33 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate, initialTab = '
 
   const handleOpenEditProduct = (p: Product) => {
     setEditingProduct(p);
+    const normalizedSpecs: { key: string; value: string }[] = Array.isArray(p.specs)
+      ? p.specs
+          .map((item: { key?: string; value?: string }) => ({
+            key: String(item?.key ?? ''),
+            value: String(item?.value ?? ''),
+          }))
+          .filter((s) => s.key || s.value)
+      : p.specs && typeof p.specs === 'object'
+        ? Object.entries(p.specs).map(([key, value]) => ({
+            key,
+            value: String(value ?? ''),
+          }))
+        : [];
+
     setProductFormData({
       name: p.name,
-      category_id: p.category_id,
+      category_id: String(p.category_id ?? ''),
       brand: p.brand || 'Sony',
       price: p.price.toString(),
       original_price: p.original_price?.toString() || '',
       stock: p.stock.toString(),
       description: p.description || '',
       image_url: p.image_url,
-      status: p.status,
+      status: p.status || 'active',
       gallery: p.gallery || [],
       features: p.features && p.features.length > 0 ? p.features : [''],
-      specs: p.specs && p.specs.length > 0 ? p.specs : [{ key: 'Cảm biến', value: '' }],
+      specs: normalizedSpecs.length > 0 ? normalizedSpecs : [{ key: 'Cảm biến', value: '' }],
     });
     setShowProductModal(true);
   };

@@ -86,12 +86,35 @@ export interface Order {
   bank_account_holder?: string;
   refund_ref_code?: string;
   refunded_at?: string;
+  notes?: string;
+  is_reviewed?: boolean;
+  review?: {
+    id: string;
+    rating: number;
+    comment: string;
+    images?: string[];
+    createdAt?: string;
+    adminReply?: string;
+    repliedAt?: string;
+  } | null;
+  transactions?: OrderTransactionSummary[];
   items: OrderItem[];
   created_at?: string;
 }
 
+export interface OrderTransactionSummary {
+  id?: string | number;
+  transaction_id?: string | null;
+  gateway?: string;
+  status?: string;
+  amount?: number;
+  message?: string | null;
+  paid_at?: string | null;
+}
+
 export interface OrderItem {
   product_id: string;
+  slug?: string;
   name: string;
   price: number;
   quantity: number;
@@ -156,12 +179,14 @@ export interface ChatMessage {
     id: number;
     name: string;
     email: string;
+    role?: string;
     avatar_url?: string;
   };
   receiver?: {
     id: number;
     name: string;
     email: string;
+    role?: string;
     avatar_url?: string;
   };
 }

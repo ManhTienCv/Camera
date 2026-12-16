@@ -59,7 +59,7 @@ const POPULAR_MATCHUPS = [
 
 interface SpecCategory {
   title: string;
-  icon: React.ComponentType<{ size: number; className?: string }>;
+  icon: React.ComponentType<{ size?: number | string; className?: string }>;
   specs: { key: string; label: string; highlightBest?: 'higher' | 'yes' }[];
 }
 

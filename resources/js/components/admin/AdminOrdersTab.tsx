@@ -30,8 +30,16 @@ interface AdminOrdersTabProps {
   onRefreshOrders?: () => void;
 }
 
+type TabKey = 'pending' | 'ready' | 'picking' | 'delivering' | 'delivered' | 'refund' | 'return' | 'cancelled';
+
+interface OrderTabDefinition {
+  key: TabKey;
+  label: string;
+  statuses: readonly string[];
+}
+
 // Lab 08 Tab Definitions + Refund Workflow (Bắt đầu từ Chờ xử lý)
-const TABS = [
+const TABS: readonly OrderTabDefinition[] = [
   { key: 'pending', label: 'Chờ xử lý', statuses: ['pending', 'not_shipped', 'processing'] },
   { key: 'ready', label: 'Chờ lấy hàng', statuses: ['ready_to_pick'] },
   { key: 'picking', label: 'Đang lấy hàng', statuses: ['picking'] },
@@ -40,9 +48,7 @@ const TABS = [
   { key: 'refund', label: 'Chờ hoàn tiền', statuses: ['refund_pending'] },
   { key: 'return', label: 'Hoàn hàng', statuses: ['return', 'returning', 'returned'] },
   { key: 'cancelled', label: 'Đã hủy', statuses: ['cancelled'] },
-] as const;
-
-type TabKey = (typeof TABS)[number]['key'];
+];
 
 export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
   orders,
@@ -80,15 +86,15 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
     TABS.forEach((tab) => {
       if (tab.key === 'return') {
         counts[tab.key] = activeOrders.filter((o) => {
-          if (tab.statuses.includes(o.status as any)) return true;
+          if (tab.statuses.includes(o.status)) return true;
           return (o.status === 'cancelled' || o.payment_status === 'refunded') && isReturnOrder(o);
         }).length;
       } else if (tab.key === 'cancelled') {
         counts[tab.key] = activeOrders.filter((o) => {
-          return tab.statuses.includes(o.status as any) && !isReturnOrder(o);
+          return tab.statuses.includes(o.status) && !isReturnOrder(o);
         }).length;
       } else {
-        counts[tab.key] = activeOrders.filter((o) => tab.statuses.includes(o.status as any)).length;
+        counts[tab.key] = activeOrders.filter((o) => tab.statuses.includes(o.status)).length;
       }
     });
     return counts;
@@ -102,13 +108,13 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
       if (tabDef) {
         if (activeTab === 'return') {
           const matchReturn =
-            tabDef.statuses.includes(o.status as any) ||
+            tabDef.statuses.includes(o.status) ||
             ((o.status === 'cancelled' || o.payment_status === 'refunded') && isReturnOrder(o));
           if (!matchReturn) return false;
         } else if (activeTab === 'cancelled') {
-          const matchCancelled = tabDef.statuses.includes(o.status as any) && !isReturnOrder(o);
+          const matchCancelled = tabDef.statuses.includes(o.status) && !isReturnOrder(o);
           if (!matchCancelled) return false;
-        } else if (!tabDef.statuses.includes(o.status as any)) {
+        } else if (!tabDef.statuses.includes(o.status)) {
           return false;
         }
       }

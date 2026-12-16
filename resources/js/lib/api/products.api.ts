@@ -15,6 +15,7 @@ export const productsApi = {
     brand?: string;
     sort?: string;
     q?: string;
+    limit?: number;
     include_inactive?: boolean;
     refresh?: boolean;
   }) => {
@@ -23,6 +24,7 @@ export const productsApi = {
     if (params?.brand) searchParams.append('brand', params.brand);
     if (params?.sort) searchParams.append('sort', params.sort);
     if (params?.q) searchParams.append('q', params.q);
+    if (typeof params?.limit === 'number' && params.limit > 0) searchParams.append('limit', String(params.limit));
     if (params?.include_inactive) searchParams.append('include_inactive', '1');
     if (params?.refresh) searchParams.append('refresh', '1');
     const query = searchParams.toString();

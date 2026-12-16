@@ -85,7 +85,12 @@ export const AdminVouchersTab: React.FC = () => {
         status: statusFilter,
         refresh: forceRefresh || undefined,
       });
-      const list = Array.isArray(res?.vouchers) ? res.vouchers : Object.values(res?.vouchers || {});
+      const rawVouchers: AdminVoucherItem[] | Record<string, AdminVoucherItem> | undefined = res?.vouchers;
+      const list: AdminVoucherItem[] = Array.isArray(rawVouchers)
+        ? rawVouchers
+        : rawVouchers
+          ? Object.values<AdminVoucherItem>(rawVouchers)
+          : [];
       setVouchers(list);
       if (res?.stats) {
         setStats(res.stats);

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { MessageSquare, Send, Search, User as UserIcon, Loader2, Clock, CheckCheck, Sparkles, RefreshCw } from 'lucide-react';
 import { api } from '../../lib/api';
+import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';
 import type { ChatUserItem, ChatMessage } from '../../types';
 
 export const AdminChatTab: React.FC = () => {
@@ -100,17 +101,16 @@ export const AdminChatTab: React.FC = () => {
     }
   }, [selectedUser]);
 
-  // Polling every 3 seconds for active conversation and user list (Lab 07 requirement)
-  useEffect(() => {
-    const interval = setInterval(() => {
-      loadUsers(true);
+  // Polling mỗi 8 giây khi đang mở tab Chat (tạm dừng khi tab ẩn, chống chồng request)
+  useVisibilityPolling(
+    async () => {
+      await loadUsers(true);
       if (selectedUser) {
-        loadMessages(selectedUser.id, true);
+        await loadMessages(selectedUser.id, true);
       }
-    }, 3000);
-
-    return () => clearInterval(interval);
-  }, [selectedUser]);
+    },
+    { enabled: true, intervalMs: 8000 }
+  );
 
   useEffect(() => {
     if (isNearBottom()) {
