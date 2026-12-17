@@ -4,11 +4,14 @@ namespace App\Http\Controllers\Api;
 
 use App\Exceptions\ApiBusinessException;
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use App\Services\MomoPaymentFlowService;
 use App\Services\VietQrPaymentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 
 class PaymentController extends Controller
 {
@@ -16,6 +19,34 @@ class PaymentController extends Controller
         protected MomoPaymentFlowService $momoFlowService,
         protected VietQrPaymentService $vietQrService
     ) {
+    }
+
+    /**
+     * Xác định người dùng hiện tại từ Bearer Token (qua User::resolveByToken để chặn token đã thu hồi) hoặc Session
+     */
+    protected function resolveCurrentUser(Request $request): ?User
+    {
+        if ($request->user() instanceof User) {
+            return $request->user();
+        }
+
+        if (Auth::check() && Auth::user() instanceof User) {
+            return Auth::user();
+        }
+
+        $authHeader = $request->header('Authorization');
+        if ($authHeader && Str::startsWith($authHeader, 'Bearer ')) {
+            return User::resolveByToken(Str::substr($authHeader, 7));
+        }
+
+        return null;
+    }
+
+    protected function resolveSessionId(Request $request): ?string
+    {
+        $sessionId = trim((string) ($request->header('X-Session-ID') ?: $request->input('session_id', '')));
+
+        return $sessionId !== '' ? $sessionId : null;
     }
 
     /**
@@ -32,7 +63,12 @@ class PaymentController extends Controller
 
         try {
             return response()->json(
-                $this->momoFlowService->createPayment($request->input('order_id'), $redirectUrl)
+                $this->momoFlowService->createPayment(
+                    $request->input('order_id'),
+                    $redirectUrl,
+                    $this->resolveCurrentUser($request),
+                    $this->resolveSessionId($request)
+                )
             );
         } catch (ApiBusinessException $e) {
             return response()->json($e->payload(), $e->statusCode());
@@ -48,7 +84,12 @@ class PaymentController extends Controller
 
         try {
             return response()->json(
-                $this->momoFlowService->payAgain($orderId, $redirectUrl)
+                $this->momoFlowService->payAgain(
+                    $orderId,
+                    $redirectUrl,
+                    $this->resolveCurrentUser($request),
+                    $this->resolveSessionId($request)
+                )
             );
         } catch (ApiBusinessException $e) {
             return response()->json($e->payload(), $e->statusCode());
@@ -105,11 +146,19 @@ class PaymentController extends Controller
     /**
      * 6. Kiểm tra trạng thái thanh toán đơn hàng realtime
      */
-    public function checkPaymentStatus($id): JsonResponse
+    public function checkPaymentStatus(Request $request, $id): JsonResponse
     {
-        return response()->json(
-            $this->momoFlowService->checkPaymentStatus($id)
-        );
+        try {
+            return response()->json(
+                $this->momoFlowService->checkPaymentStatus(
+                    $id,
+                    $this->resolveCurrentUser($request),
+                    $this->resolveSessionId($request)
+                )
+            );
+        } catch (ApiBusinessException $e) {
+            return response()->json($e->payload(), $e->statusCode());
+        }
     }
 
     /**

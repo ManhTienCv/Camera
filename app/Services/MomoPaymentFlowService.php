@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Exceptions\ApiBusinessException;
 use App\Models\Order;
 use App\Models\PaymentTransaction;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -20,9 +21,10 @@ class MomoPaymentFlowService
      *
      * @return array<string, mixed>
      */
-    public function createPayment(string|int $orderId, string $redirectUrl): array
+    public function createPayment(string|int $orderId, string $redirectUrl, ?User $currentUser = null, ?string $sessionId = null): array
     {
         $order = Order::where('id', $orderId)->orWhere('order_code', $orderId)->firstOrFail();
+        $this->assertOrderAccess($order, $currentUser, $sessionId);
 
         $transaction = PaymentTransaction::create([
             'order_id' => $order->id,
@@ -64,9 +66,10 @@ class MomoPaymentFlowService
      *
      * @return array<string, mixed>
      */
-    public function payAgain(string|int $orderId, string $redirectUrl): array
+    public function payAgain(string|int $orderId, string $redirectUrl, ?User $currentUser = null, ?string $sessionId = null): array
     {
         $order = Order::where('id', $orderId)->orWhere('order_code', $orderId)->firstOrFail();
+        $this->assertOrderAccess($order, $currentUser, $sessionId);
 
         if ($order->payment_status === 'completed') {
             throw new ApiBusinessException('Đơn hàng này đã được thanh toán hoàn tất trước đó.', 400, [
@@ -341,9 +344,10 @@ class MomoPaymentFlowService
      *
      * @return array<string, mixed>
      */
-    public function checkPaymentStatus(string|int $id): array
+    public function checkPaymentStatus(string|int $id, ?User $currentUser = null, ?string $sessionId = null): array
     {
         $order = Order::where('id', $id)->orWhere('order_code', $id)->firstOrFail();
+        $this->assertOrderAccess($order, $currentUser, $sessionId);
 
         return [
             'id' => (string) $order->id,
@@ -353,6 +357,62 @@ class MomoPaymentFlowService
             'is_paid' => in_array($order->payment_status, ['paid', 'completed'], true),
             'total_amount' => (float) $order->total_amount,
         ];
+    }
+
+    /**
+     * Kiểm tra quyền sở hữu đơn hàng chống IDOR đồng nhất với OrderLifecycleService:
+     * - Admin, chủ đơn theo user_id hoặc trùng customer_email (không phân biệt hoa thường, khác rỗng) được phép.
+     * - Đơn guest (empty user_id) chỉ cho phép khi khớp chặt X-Session-ID bằng hash_equals().
+     * - User đã đăng nhập gọi nhầm đơn khác trả 403 (không xóa phiên Frontend); chưa đăng nhập trả 401.
+     */
+    protected function assertOrderAccess(Order $order, ?User $currentUser, ?string $sessionId): void
+    {
+        if ($currentUser) {
+            if ($currentUser->role === 'admin') {
+                return;
+            }
+
+            if (!empty($order->user_id) && (int) $currentUser->id === (int) $order->user_id) {
+                return;
+            }
+
+            $userEmail = trim((string) ($currentUser->email ?? ''));
+            $orderEmail = trim((string) ($order->customer_email ?? ''));
+            if ($userEmail !== '' && $orderEmail !== '' && strcasecmp($userEmail, $orderEmail) === 0) {
+                return;
+            }
+
+            throw new ApiBusinessException('Bạn không có quyền truy cập hoặc thao tác thanh toán trên đơn hàng này.', 403, [
+                'success' => false,
+                'message' => 'Bạn không có quyền truy cập hoặc thao tác thanh toán trên đơn hàng này.',
+            ]);
+        }
+
+        if (empty($order->user_id)) {
+            $orderSessionId = trim((string) ($order->session_id ?? ''));
+            $providedSessionId = trim((string) ($sessionId ?? ''));
+
+            if ($orderSessionId !== '' && $providedSessionId !== '' && hash_equals($orderSessionId, $providedSessionId)) {
+                return;
+            }
+
+            if ($providedSessionId !== '') {
+                throw new ApiBusinessException('Bạn không có quyền truy cập hoặc thao tác thanh toán trên đơn hàng này.', 403, [
+                    'success' => false,
+                    'message' => 'Bạn không có quyền truy cập hoặc thao tác thanh toán trên đơn hàng này.',
+                ]);
+            }
+
+            throw new ApiBusinessException('Unauthorized: Vui lòng đăng nhập hoặc cung cấp phiên hợp lệ để thao tác trên đơn hàng này.', 401, [
+                'success' => false,
+                'message' => 'Unauthorized: Vui lòng đăng nhập hoặc cung cấp phiên hợp lệ để thao tác trên đơn hàng này.',
+            ]);
+        }
+
+        throw new ApiBusinessException('Unauthorized: Vui lòng đăng nhập tài khoản sở hữu đơn hàng để tiếp tục.', 401, [
+            'success' => false,
+            'message' => 'Unauthorized: Vui lòng đăng nhập tài khoản sở hữu đơn hàng để tiếp tục.',
+        ]);
     }
 
     /**

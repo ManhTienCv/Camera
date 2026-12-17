@@ -23,7 +23,7 @@ Route::prefix('v1')->group(function () {
     ]));
     // 1. Authentication & Profile
     Route::post('/auth/register', [AuthController::class, 'register']);
-    Route::post('/auth/login', [AuthController::class, 'login']);
+    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
     Route::post('/auth/logout', [AuthController::class, 'logout'])->middleware('auth.token');
     Route::post('/auth/send-register-otp', [AuthController::class, 'sendRegisterOtp'])->middleware('throttle:5,1');
     Route::post('/auth/register-with-otp', [AuthController::class, 'registerWithOtp'])->middleware('throttle:10,1');
